@@ -1,18 +1,18 @@
-// Raycast-suspension rigid body for the bikes. Forward is +Z, up is +Y.
+// The bikes. Not a loose rigid body: a bike is ridden, so its state is what a rider controls - speed, direction of
+// travel, lean, slide and pitch - each with its own smooth motion. Forward is +Z, up is +Y, right is -X at rest.
 import * as THREE from 'three';
 import { clamp, lerp } from './noise.js';
 
 const G = 14; // heavier than real gravity so jumps feel weighty rather than floaty
-const V = () => new THREE.Vector3();
-const up = V(), fwd = V(), right = V(), force = V(), torque = V();
-const r = V(), pv = V(), n = V(), wf = V(), wr = V(), f = V(), tmp = V(), ground = V();
-const q = new THREE.Quaternion(), qi = new THREE.Quaternion();
+const TAU = Math.PI * 2;
+const ease = (from, to, rate, dt) => from + (to - from) * (1 - Math.exp(-rate * dt));
+const nearest = (angle) => angle - Math.round(angle / TAU) * TAU;
+const turnY = new THREE.Quaternion(), turnX = new THREE.Quaternion(), X = new THREE.Vector3(1, 0, 0), Y = new THREE.Vector3(0, 1, 0);
 
 /** Angle from the bike to the track ahead, + when the track goes right. 0 when riding across or against it. */
 export function guideTo(v, world, s) {
   const { tan } = world.pointAt(s + 4 + Math.abs(v.speed) * 0.35);
-  fwd.set(0, 0, 1).applyQuaternion(v.quat);
-  const off = Math.atan2(fwd.z * -tan.x + fwd.x * tan.z, fwd.x * tan.x + fwd.z * tan.z);
+  const off = nearest(v.course - Math.atan2(tan.x, tan.z));
   return Math.abs(off) < 0.6 ? off : 0;
 }
 
@@ -20,255 +20,300 @@ export class Vehicle {
   constructor(spec, world) {
     this.spec = spec;
     this.world = world;
-    this.pos = V();
+    this.pos = new THREE.Vector3();
     this.quat = new THREE.Quaternion();
-    this.vel = V();
-    this.ang = V(); // world-space angular velocity
-    const [w, h, l] = [0.7, 1.3, spec.base * 1.25];
-    this.inertia = V().set(h * h + l * l, w * w + l * l, w * w + h * h).multiplyScalar(spec.mass / 12);
-    const hz = spec.base / 2;
-    this.wheels = [hz, -hz].map((z) => ({
-        local: new THREE.Vector3(0, 0, z), front: z > 0, comp: 0, contact: false,
-        spin: 0, slip: 0, mud: 0, pos: V(), ground: V(),
+    this.vel = new THREE.Vector3();
+    this.wheels = [1, -1].map((side) => ({
+      front: side > 0, side, comp: 0, contact: false, spin: 0, slip: 0, mud: 0, ground: new THREE.Vector3(), floor: 0,
     }));
     this.reset(0);
   }
 
   reset(s, lateral = 0) {
     const { pos, tan } = this.world.pointAt(s, lateral);
-    this.pos.copy(pos);
-    this.pos.y += this.spec.wheelR + this.spec.rest * 0.8;
-    this.quat.setFromAxisAngle(tmp.set(0, 1, 0), Math.atan2(tan.x, tan.z));
-    this.vel.set(0, 0, 0);
-    this.ang.set(0, 0, 0);
-    this.steer = 0;
-    this.bar = 0;        // steering the rider is asking for, smoothed
-    this.slide = 0;      // angle the back is held out at
-    this.hold = 1;       // fades out as the tyres leave the ground
-    this.lean = 0;       // how far the bike is banked, + left
+    this.course = Math.atan2(tan.x, tan.z); // direction of travel
+    this.speed = 0;        // along the course, level with the ground
+    this.climb = 0;        // vertical speed
+    this.bar = 0;          // what the rider asks for, smoothed: -1 left to 1 right
+    this.held = this.side = 0; // how long the bars have been turned, and which way
+    this.bank = 0;         // lean into the turn, + right
+    this.bankRate = 0;
+    this.slide = 0;        // how far the nose points inside the line of travel, + right
+    this.slideRate = 0;
+    this.pitch = 0;        // + nose up; keeps counting through flips
+    this.pitchRate = 0;
+    this.hold = 1;         // how much the tyres can do; fades just after they leave the ground
+    this.pushX = this.pushZ = 0; // shoved by another bike
+    this.steer = 0;        // angle of the handlebars
+    this.lean = 0;         // bank as the model wants it, + left
     this.brake = 0;
     this.airTime = 0;
-    this.wheelie = 0;    // seconds on the back wheel
-    this.spinAccum = 0;  // air rotation, for flips
-    this.whip = 0;       // bike yawed/rolled sideways in the air
+    this.landing = 0;      // slope of the ground where a jump will come down
+    this.lookTimer = 0;
+    this.wheelie = 0;      // seconds on the back wheel
+    this.spinAccum = 0;
+    this.whip = 0;         // bike thrown sideways in the air
     this.peakWhip = 0;
     this.crashed = false;
     this.boost = 1;
     this.events = [];
+    this.pos.copy(pos);
+    const b = this.spec.base / 2, sin = Math.sin(this.course), cos = Math.cos(this.course);
+    const front = this.world.rideAt(pos.x + sin * b, pos.z + cos * b), rear = this.world.rideAt(pos.x - sin * b, pos.z - cos * b);
+    this.wheels[0].floor = front;
+    this.wheels[1].floor = rear;
+    this.pitch = Math.asin(clamp((front - rear) / this.spec.base, -0.9, 0.9));
+    this.pos.y = (front + rear) / 2 + this.spec.wheelR + this.spec.rest * 0.5 - G / this.stiff;
+    this.place(0, {});
   }
 
-  get speed() { return this.vel.dot(tmp.set(0, 0, 1).applyQuaternion(this.quat)); }
-  get grounded() { return this.wheels.some((w) => w.contact); }
+  get stiff() { return G / (this.spec.rest * 0.42); } // sits 42% into its travel
+  get grounded() { return this.wheels[0].contact || this.wheels[1].contact; }
 
-  /**
-   * Suspension is a real two-wheel spring model. Steering is not left to the tyres to sort out: the rider asks for a
-   * corner, grip decides how tight it may be, and a slide is an angle that is held and released, so it never snaps.
-   */
+  /** Knocked sideways, by another bike. */
+  shove(x, z) {
+    this.pos.x += x;
+    this.pos.z += z;
+    this.pushX = clamp(this.pushX + x * 5, -4, 4);
+    this.pushZ = clamp(this.pushZ + z * 5, -4, 4);
+  }
+  halt() { this.speed = this.pushX = this.pushZ = 0; }
+
   step(dt, input) {
-    const s = this.spec, world = this.world;
-    up.set(0, 1, 0).applyQuaternion(this.quat);
-    fwd.set(0, 0, 1).applyQuaternion(this.quat);
-    right.crossVectors(fwd, up); // rider's right
-    force.set(0, -G * s.mass, 0);
-    torque.set(0, 0, 0);
-
-    const speed = this.vel.dot(fwd);
+    if (this.crashed) { this.fall(dt); return; }
+    const s = this.spec, world = this.world, b = s.base / 2, [front, rear] = this.wheels;
+    const gas = input.throttle || 0, brakes = input.brake || 0, sit = input.lean || 0; // sit: +1 leans back
     const wanted = clamp(input.steer || 0, -1, 1);
-    // quick to flick from side to side, a little calmer building up from straight
-    this.bar = lerp(this.bar, wanted, 1 - Math.exp(-dt * (wanted * this.bar < 0 ? 16 : wanted ? 9 : 13)));
-    this.brake = input.parked ? 0 : input.brake || 0; // for the levers
-    const boosting = input.boost && this.boost > 0.02 && input.throttle > 0;
+    // a tap is a small correction, a held turn builds to everything the tyres have
+    this.held = wanted && wanted * this.side >= 0 ? Math.min(1, this.held + dt / 0.32) : 0;
+    this.side = Math.sign(wanted);
+    this.bar = ease(this.bar, this.side * Math.min(Math.abs(wanted), 0.42 + 0.58 * this.held), wanted * this.bar < 0 ? 20 : 15, dt);
+    this.brake = input.parked ? 0 : brakes; // for the levers
+    const boosting = input.boost && this.boost > 0.02 && gas > 0;
     this.boost = clamp(this.boost + (boosting ? -0.35 : 0.08) * dt, 0, 1);
 
-    const wasAir = this.airTime;
-    let contacts = 0, rearContact = false, frontContact = false, mud = 0;
-    ground.set(0, 0, 0);
-
-    for (const w of this.wheels) {
-      // mount point sits `rest` above the unloaded wheel centre
-      r.copy(w.local).applyQuaternion(this.quat);
-      tmp.copy(this.pos).add(r); // unloaded-travel wheel centre
-      const gh = world.heightAt(tmp.x, tmp.z);
-      world.normalAt(tmp.x, tmp.z, n);
-      const reach = s.wheelR + s.rest * 0.5;
-      const gap = (tmp.y - gh) * n.y;
-      const comp = up.y > 0.25 ? clamp(reach - gap, 0, s.rest * 1.5) : 0;
-      w.contact = comp > 0;
-      w.comp = comp;
-      w.pos.copy(tmp).addScaledVector(up, comp - s.rest * 0.5);
-      w.ground.set(tmp.x, gh, tmp.z);
-      if (!w.contact) { w.slip *= 0.95; w.spin += ((input.throttle > 0 ? s.top : speed) / s.wheelR) * dt; continue; }
-      contacts++;
-      if (w.front) frontContact = true; else rearContact = true;
-
-      r.copy(w.ground).sub(this.pos);
-      pv.crossVectors(this.ang, r).add(this.vel);
-      const vn = pv.dot(n);
-      let load = s.spring * comp - s.damper * vn;
-      if (comp > s.rest) load += s.spring * 4 * (comp - s.rest); // bump stop
-      load = clamp(load, 0, s.mass * G * 2.5);
-      force.addScaledVector(n, load);
-      torque.add(tmp.crossVectors(r, f.copy(n).multiplyScalar(load)));
-      ground.add(n);
-      w.mud = world.mudAt(w.ground.x, w.ground.z);
-      mud = Math.max(mud, w.mud);
-    }
-
-    // tyres keep steering through the small hops between bumps
-    this.hold = contacts ? 1 : Math.max(0, this.hold - dt * 6);
+    // ---- the ground under each wheel ----
+    const sin = Math.sin(this.course), cos = Math.cos(this.course), wasAir = this.airTime;
+    const reach = b * Math.cos(this.pitch), rise = b * Math.sin(this.pitch), upright = Math.cos(this.pitch) > 0.25;
+    const push = [0, 0], floorRate = [0, 0];
+    this.wheels.forEach((w, i) => {
+      const floor = world.rideAt(this.pos.x + sin * reach * w.side, this.pos.z + cos * reach * w.side);
+      floorRate[i] = clamp((floor - w.floor) / dt, -30, 30);
+      w.floor = floor;
+      const hang = this.pos.y + rise * w.side - s.rest * 0.5, comp = floor + s.wheelR - hang; // how far the spring is pressed
+      const rate = floorRate[i] - (this.climb + reach * this.pitchRate * w.side);
+      w.contact = upright && comp > 0;
+      if (!w.contact) return;
+      const k = this.stiff, damp = 2 * Math.sqrt(k) * (rate > 0 ? 0.75 : 1.25); // slow rebound: it lands and stays down
+      push[i] = clamp(k * comp + damp * rate + (comp > s.rest ? (comp - s.rest) * k * 6 : 0), 0, G * 9);
+    });
+    const contacts = front.contact + rear.contact;
     this.airTime = contacts ? 0 : this.airTime + dt;
-    if (contacts) ground.normalize(); else ground.set(0, 1, 0);
-    wf.copy(fwd).addScaledVector(ground, -fwd.dot(ground)).normalize(); // along the ground
-    wr.crossVectors(wf, ground);
-    const vLong = this.vel.dot(wf), vLat = this.vel.dot(wr), pace = Math.abs(vLong);
-    let yawRate = 0;
+    this.hold = contacts ? ease(this.hold, 1, 30, dt) : Math.max(0, this.hold - dt * 5);
+    const slope = contacts || this.hold > 0 ? clamp((front.floor - rear.floor) / (2 * Math.max(0.2, reach)), -1.2, 1.2) : 0;
+    const mud = world.mudAt(this.pos.x, this.pos.z), wild = 1 - world.trackAt(this.pos.x, this.pos.z);
 
-    if (this.hold > 0) {
-      const grip = s.grip * (1 - mud * 0.3) * (1 + Math.abs(this.slide) * 0.5) * this.hold; // hardest corner the tyres can hold; a slide digs in
-      // ---- drive and brakes ----
-      let drive = 0;
-      if (rearContact && input.throttle > 0) {
-        const curve = clamp(1 - Math.max(0, vLong) / (s.top * (boosting ? 1.25 : 1)), 0, 1);
-        drive = (s.drive / s.mass) * input.throttle * Math.min(1, curve * 1.8) * (boosting ? 1.45 : 1) * (1 - mud * 0.2);
+    // ---- height and pitch ----
+    if (contacts && wasAir > 0.05) this.touchDown(wasAir, slope);
+    const lifting = sit > 0 && rear.contact && gas > 0 && upright;
+    if (lifting) {
+      // the rider holds the balance point and the back wheel carries everything
+      let y = this.pos.y - rise, up = this.climb - reach * this.pitchRate;
+      const goal = Math.atan(slope) + 0.4 + 0.36 * sit;
+      this.pitchRate = ease(this.pitchRate, clamp((goal - this.pitch) * 5, -2.5, 3), 30, dt);
+      up += (push[1] - G) * dt;
+      y += up * dt;
+      this.pitch += this.pitchRate * dt;
+      this.pos.y = y + b * Math.sin(this.pitch);
+      this.climb = up + b * Math.cos(this.pitch) * this.pitchRate;
+    } else if (contacts) {
+      // each end of the bike rides its own spring; power squats the back, brakes dive the front
+      const shift = clamp((this.pull || 0) * 0.16, -2.6, 2.2) - (sit < 0 ? 5 : 0);
+      const y = [this.pos.y + rise, this.pos.y - rise], up = [this.climb + reach * this.pitchRate, this.climb - reach * this.pitchRate];
+      if (contacts === 1) {
+        // one wheel down: the rider's weight brings the other one down too, firmly if it is the back
+        const tilt = this.pitch - Math.atan(slope), settle = (-tilt * (tilt < 0 ? 45 : 8) - this.pitchRate * (tilt < 0 ? 11 : 3)) * b * dt;
+        up[0] += settle;
+        up[1] -= settle;
       }
-      if (contacts && input.brake > 0) {
-        if (vLong > 1) drive -= 13 * input.brake * (1 - mud * 0.25);
-        else if (rearContact && vLong > -7 && !input.parked) drive -= (s.drive / s.mass) * 0.5 * input.brake;
+      for (let i = 0; i < 2; i++) {
+        up[i] += (push[i] - G + (i ? -shift : shift)) * dt;
+        y[i] += up[i] * dt;
+        // out of travel: the ground carries it, and nothing springs back
+        const least = this.wheels[i].floor + s.wheelR - s.rest * 0.8;
+        if (upright && y[i] < least) { y[i] = least; up[i] = Math.max(up[i], floorRate[i]); }
       }
-      if (contacts) {
-        drive -= vLong * (0.012 + mud * 0.1); // rolling resistance, heavier in mud
-        if ((input.parked || (!input.throttle && !input.brake)) && pace < 4) drive -= vLong * (input.parked ? 10 : 2);
-      }
-
-      // ---- cornering ----
-      // full bar asks for everything the tyres have; at low speed the turning circle is the limit instead
-      const corner = this.bar * Math.min(grip, (pace * pace) / s.circle);
-      const path = pace > 0.3 ? (corner / Math.max(pace, 1.5)) * Math.sign(vLong || 1) : 0;
-      // brake or boost with the bars turned and the back steps out; mud makes it looser
-      const loose = clamp((pace - 5) / 5, 0, 1) * (contacts ? 1 : 0);
-      const kick = input.throttle > 0 && boosting ? 0.3 : 0;
-      const wantSlide = this.bar * loose * Math.min(0.62, (vLong > 4 ? input.brake || 0 : 0) * 0.55 + kick + mud * 0.2 * (input.throttle || 0));
-      this.slide = lerp(this.slide, wantSlide, 1 - Math.exp(-dt * (Math.abs(wantSlide) > Math.abs(this.slide) ? 5 : 3.2)));
-      const slip = pace > 2 ? Math.atan2(-vLat, pace) : 0; // + when the nose points further right than the bike travels
-      yawRate = path + (pace > 2 && vLong > 0 ? (this.slide - slip) * 3.5 : 0);
-      // let go of the bars and the bike settles onto the line of the track
-      if (input.guide && Math.abs(wanted) < 0.15) yawRate += clamp(input.guide * 1.6, -0.5, 0.5) * clamp(pace / 10, 0, 1) * (1 - Math.abs(wanted) / 0.15);
-
-      const side = clamp(vLong * path + (-Math.sin(this.slide) * pace - vLat) * 9, -grip * 1.5, grip * 1.5);
-      drive -= Math.abs(slip) * pace * 0.12 * Math.sign(vLong); // scrubbing sideways costs speed
-      f.copy(wf).multiplyScalar(drive).addScaledVector(wr, side);
-      force.addScaledVector(f, s.mass);
-      // squat under power, dive under brakes
-      if (contacts) torque.addScaledVector(right, drive * s.mass * s.wheelR * 0.45);
-
-      for (const w of this.wheels) {
-        if (!w.contact) continue;
-        const spinning = !w.front && input.throttle > 0 ? w.mud * 0.8 + Math.max(0, 1 - pace / 9) * 0.7 : 0;
-        w.slip = clamp(Math.abs(w.front ? slip * 0.5 : slip) * 2.2 * clamp(pace / 8, 0, 1) + Math.abs(this.bar) * pace * 0.006 + spinning, 0, 1);
-        w.spin += (vLong / s.wheelR + (w.front ? 0 : w.slip * input.throttle * 18)) * dt;
-        if (pace > 1.5) world.dig(w.ground.x, w.ground.z, dt * 0.5 * (0.4 + w.slip));
-      }
-      // what the bars show: turned in at a crawl, nearly straight at speed, opposite lock in a slide
-      this.steer = lerp(this.steer, this.bar * s.steer / (1 + pace * 0.13) - slip * 0.75, 1 - Math.exp(-dt * 14));
+      this.pos.y = (y[0] + y[1]) / 2;
+      this.climb = (up[0] + up[1]) / 2;
+      this.pitch = Math.asin(clamp((y[0] - y[1]) / s.base, -0.97, 0.97));
+      this.pitchRate = clamp((up[0] - up[1]) / (s.base * Math.max(0.3, Math.cos(this.pitch))), -6, 6);
     } else {
-      this.slide = lerp(this.slide, 0, 1 - Math.exp(-dt * 4));
-      this.steer = lerp(this.steer, this.bar * 0.25, 1 - Math.exp(-dt * 9));
+      this.climb -= G * dt;
+      this.pos.y += this.climb * dt;
+      this.fly(dt, sit, sin, cos);
     }
+    this.pos.y = Math.max(this.pos.y, world.rideAt(this.pos.x, this.pos.z) + s.wheelR * 0.4);
 
-    // air drag
-    force.addScaledVector(this.vel, -this.vel.length() * 0.12);
-
-    // angular velocity in body axes: x = pitch (+ nose down), y = yaw (+ left), z = roll
-    qi.copy(this.quat).invert();
-    const w = tmp.copy(this.ang).applyQuaternion(qi);
-    const t = torque.applyQuaternion(qi);
-    w.x += (t.x / this.inertia.x) * dt;
-
-    const pitch = Math.asin(clamp(fwd.y, -1, 1)); // + nose up
-    const roll = Math.atan2(-right.y, up.y);      // + right side down
-    const lean = input.lean || 0;                 // +1 = lean back
-
+    // ---- power, brakes, hills ----
+    const pace = Math.abs(this.speed);
+    const top = s.top * (boosting ? 1.22 : 1) * (1 - mud * 0.2) * (1 - wild * 0.3);
+    let pull = 0;
+    if (rear.contact) {
+      if (gas > 0) pull += s.pull * gas * (boosting ? 1.45 : 1) * (1 - mud * 0.15) * (this.speed < 0 ? 1 : 1 - (this.speed / top) ** 2);
+      else pull -= clamp(this.speed * 2, -2.2, 2.2); // rolls to a stop on its own
+    }
     if (contacts) {
-      // rider balance: roll is held upright, pitch is where the skill is
-      w.z += (-roll * 60 - w.z * 14) * dt;
-      if (lean > 0 && rearContact && input.throttle > 0) {
-        // the rider holds the balance point: servo the pitch rate towards it
-        const rate = clamp((0.82 - pitch) * 4.5, -2.5, 3);
-        w.x = lerp(w.x, -rate, (1 - Math.exp(-dt * 45)) * lean);
-      } else {
-        if (lean < 0) w.x += 4 * dt;
-        if (rearContact && !frontContact) w.x += 5 * dt;
-        w.x *= Math.exp(-dt * 1.5);
+      if (brakes > 0) {
+        if (this.speed > 0.5) pull -= Math.min(15 * brakes * (1 - mud * 0.2) * (1 - Math.min(0.45, Math.abs(this.slide))), this.speed / dt);
+        else if (!input.parked && this.speed > -5) pull -= 5 * brakes;
+        else if (input.parked) pull -= this.speed / dt;
       }
-    } else {
-      // air control
-      w.x += -lean * 4.6 * dt;
-      w.x *= Math.exp(-dt * (lean ? 0.6 : 2.6));
-      if (!lean) {
-        // settle the nose onto the flight path so a clean release lands clean
-        const flight = clamp(Math.atan2(this.vel.y, Math.hypot(this.vel.x, this.vel.z)), -0.5, 0.5);
-        w.x += (pitch - flight) * 5 * dt * (up.y > 0.4 ? 1 : 0);
-      }
-      w.z += (-roll * 9 - w.z * 4.5) * dt * (up.y > 0 ? 1 : 0);
-      // in the air the bars only nudge the bike round; it always points roughly where it is flying
-      if (up.y > 0.4 && pace > 4) yawRate += this.bar * 0.5 - Math.atan2(-vLat, pace) * 1.5;
+      pull -= (G * 0.75 * slope) / (1 + slope * slope) + this.speed * (0.02 + mud * 0.06);
+      if (input.parked) pull -= this.speed * 10;
     }
-    w.y = lerp(w.y, -yawRate, 1 - Math.exp(-dt * (contacts ? 22 : 5)));
+    this.pull = pull;
+
+    // ---- turning: ask for a corner, lean into it, and the lean carries the bike round ----
+    const side = Math.sign(this.bar);
+    const right = [-cos, sin]; // unit vector to the rider's right
+    const camber = (world.rideAt(this.pos.x + right[0] * 0.7, this.pos.z + right[1] * 0.7) - world.rideAt(this.pos.x - right[0] * 0.7, this.pos.z - right[1] * 0.7)) / 1.4;
+    const support = clamp(-camber * side, -0.25, 0.7) * G; // a berm holds the bike up; an off-camber corner lets go sooner
+    const digIn = 1 + Math.min(0.25, Math.abs(this.slide) * 0.5); // a slide turns tighter
+    const grip = (s.grip * (1 - mud * 0.2) + support) * digIn * (lifting ? 0.45 : 1);
+    let ask = this.bar * Math.min(grip, (pace * pace) / s.circle);
+    // steering help: with the bars let go, ease onto the line of the track
+    if (input.guide && Math.abs(wanted) < 0.1) ask += clamp(input.guide * 1.2, -0.3, 0.3) * pace * clamp(pace / 10, 0, 1);
+    const flick = s.flick * (this.hold > 0 ? 1 : 0.5), leanGoal = Math.atan(ask / G) * this.hold;
+    this.bankRate += ((leanGoal - this.bank) * flick * flick - this.bankRate * 2 * flick) * dt;
+    this.bank += this.bankRate * dt;
+    const corner = lerp(ask, G * Math.tan(this.bank), 0.55) * this.hold; // sideways acceleration
+    const turn = corner / (Math.max(pace, 1.5) * (this.speed < 0 ? -1 : 1)) + (this.hold > 0 ? 0 : this.bar * 0.4);
+    this.course = nearest(this.course - turn * dt);
+    // hard corners cost speed, so holding the gas and turning settles at a pace the corner can take
+    pull -= s.scrub * (corner / s.grip) ** 2 * clamp((pace - 6) / 8, 0, 1) * this.hold;
+
+    // ---- slides: always an angle that is held, never a spin ----
+    const moving = clamp((pace - 4) / 6, 0, 1);
+    const loose = 0.07 + gas * 0.05 + mud * 0.12 + (this.speed > 3 ? brakes * 0.5 : 0) + (boosting ? 0.2 : 0);
+    const slideGoal = contacts ? this.bar * moving * Math.min(0.62, loose) : this.slide * 0.6, quick = Math.abs(slideGoal) > Math.abs(this.slide) ? 8 : 12;
+    this.slideRate += ((slideGoal - this.slide) * quick * quick - this.slideRate * 2 * quick) * dt;
+    this.slide += this.slideRate * dt;
+    pull -= Math.max(0, Math.abs(this.slide) - 0.12) * this.speed * 0.55 * this.hold;
+
+    this.speed += pull * dt;
+    if (!gas && !brakes && Math.abs(this.speed) < 0.05) this.speed = 0;
+    this.pushX = ease(this.pushX, 0, 5, dt);
+    this.pushZ = ease(this.pushZ, 0, 5, dt);
+    this.vel.set(sin * this.speed + this.pushX, this.climb, cos * this.speed + this.pushZ);
+    this.pos.x += this.vel.x * dt;
+    this.pos.z += this.vel.z * dt;
 
     // whip: the bike is thrown sideways under the rider and pulled back on release
-    const whipTarget = !contacts && this.airTime > 0.22 ? wanted : 0;
-    this.whip = lerp(this.whip, whipTarget, 1 - Math.exp(-dt * (whipTarget ? 4 : 9)));
+    const throwIt = !contacts && this.airTime > 0.25 ? wanted : 0;
+    this.whip = ease(this.whip, throwIt, throwIt ? 4 : 9, dt);
     this.peakWhip = Math.max(this.peakWhip, Math.abs(this.whip));
 
-    // the bike banks as far as the corner really needs, and the rider starts it a touch early
-    const targetLean = this.hold > 0 ? -clamp(Math.atan((vLong * yawRate) / G) + this.bar * 0.06, -0.92, 0.92) : 0;
-    this.lean = lerp(this.lean, targetLean, 1 - Math.exp(-dt * (contacts ? 9 : 5)));
-
-    this.ang.copy(w).applyQuaternion(this.quat);
-    this.vel.addScaledVector(force, dt / s.mass);
-    this.pos.addScaledVector(this.vel, dt);
-    const len = this.ang.length();
-    if (len > 1e-6) this.quat.premultiply(q.setFromAxisAngle(tmp.copy(this.ang).divideScalar(len), len * dt)).normalize();
-
-    // never sink through the ground
-    const gy = world.heightAt(this.pos.x, this.pos.z) + s.wheelR * 0.5;
-    if (this.pos.y < gy) { this.pos.y = gy; if (this.vel.y < 0) this.vel.y = 0; }
-
-    this.score(dt, contacts, rearContact, frontContact, wasAir, pitch);
+    this.lean = -this.bank;
+    // bars: turned in at a crawl, nearly straight at speed, opposite lock in a slide
+    this.steer = ease(this.steer, clamp(this.bar * s.steer / (1 + pace * 0.16) - this.slide * 0.9, -0.7, 0.7), 14, dt);
+    this.place(dt, input);
+    this.score(dt, contacts, slope);
   }
 
-  score(dt, contacts, rear, front, wasAir, pitch) {
-    if (!contacts) this.spinAccum += tmp.copy(this.ang).dot(right) * dt; // + = nose up (backflip)
-
-    if (contacts && wasAir > 0.25) {
-      // touchdown
-      up.set(0, 1, 0).applyQuaternion(this.quat);
-      fwd.set(0, 0, 1).applyQuaternion(this.quat);
-      const g = this.world.normalAt(this.pos.x, this.pos.z, n);
-      const flat = up.dot(g), crossed = Math.abs(this.whip) > 0.88 && wasAir > 0.6;
-      if (flat < 0.4 || crossed) this.crash(crossed ? 'whip' : 'bad angle');
-      else {
-        const flips = Math.round(Math.abs(this.spinAccum) / (Math.PI * 2));
-        if (flips) this.events.push({ name: (flips > 1 ? 'DOUBLE ' : '') + (this.spinAccum > 0 ? 'BACKFLIP' : 'FRONTFLIP'), points: 2000 * flips });
-        if (this.peakWhip > 0.6) this.events.push({ name: 'WHIP', points: Math.round(400 * this.peakWhip + wasAir * 200) });
-        if (wasAir > 0.8) this.events.push({ name: `AIR ${wasAir.toFixed(1)}s`, points: Math.round(wasAir * 250) });
-        this.events.push({ name: 'LAND', points: 0, impact: wasAir });
+  /** In the air: lean to spin it, let go and it lines itself up with the ground it is about to meet. */
+  fly(dt, sit, sin, cos) {
+    if ((this.lookTimer -= dt) <= 0) {
+      this.lookTimer = 0.08;
+      let { x, y, z } = this.pos, up = this.climb;
+      for (let i = 0; i < 30; i++) {
+        x += sin * this.speed * 0.08; z += cos * this.speed * 0.08; y += up * 0.08; up -= G * 0.08;
+        if (y < this.world.rideAt(x, z) + this.spec.wheelR) break;
       }
-      this.spinAccum = 0;
-      this.peakWhip = 0;
+      const d = this.spec.base * 0.7;
+      this.landing = Math.atan((this.world.rideAt(x + sin * d, z + cos * d) - this.world.rideAt(x - sin * d, z - cos * d)) / (2 * d));
     }
+    if (sit) {
+      this.pitchRate += sit * 7.5 * dt;
+      this.pitchRate = clamp(this.pitchRate, -6, 6);
+    } else {
+      const off = nearest(this.landing + 0.05 - this.pitch), k = clamp(this.airTime * 40, 6, 22);
+      this.pitchRate += (off * k - this.pitchRate * 2 * Math.sqrt(k)) * dt;
+    }
+    this.pitch += this.pitchRate * dt;
+    this.spinAccum += this.pitchRate * dt;
+  }
 
-    if (rear && !front && pitch > 0.3) this.wheelie += dt;
-    else if (front || !contacts) {
+  touchDown(air, slope) {
+    const off = Math.abs(nearest(this.pitch - Math.atan(slope)));
+    if (off > 1.15 && air > 0.25) this.crash('bad angle');
+    else if (air > 0.25) {
+      const flips = Math.round(Math.abs(this.spinAccum) / TAU);
+      if (flips) this.events.push({ name: (flips > 1 ? 'DOUBLE ' : '') + (this.spinAccum > 0 ? 'BACKFLIP' : 'FRONTFLIP'), points: 2000 * flips });
+      if (this.peakWhip > 0.6) this.events.push({ name: 'WHIP', points: Math.round(400 * this.peakWhip + air * 200) });
+      if (air > 0.8) this.events.push({ name: `AIR ${air.toFixed(1)}s`, points: Math.round(air * 250) });
+      this.events.push({ name: 'LAND', points: 0, impact: air });
+      // landing crossed up turns into a slide
+      this.slide += this.whip * 0.5;
+      this.whip *= 0.4;
+    }
+    this.pitch = nearest(this.pitch);
+    this.spinAccum = this.peakWhip = 0;
+  }
+
+  /** Puts the bike where its state says, and lets each wheel follow every bump of the real surface. */
+  place(dt, input) {
+    const s = this.spec, heading = this.course - this.slide;
+    this.quat.copy(turnY.setFromAxisAngle(Y, heading)).multiply(turnX.setFromAxisAngle(X, -this.pitch));
+    const sin = Math.sin(heading), cos = Math.cos(heading), reach = (s.base / 2) * Math.cos(this.pitch), rise = (s.base / 2) * Math.sin(this.pitch);
+    const pace = Math.abs(this.speed), gas = input.throttle || 0;
+    for (const w of this.wheels) {
+      const x = this.pos.x + sin * reach * w.side, z = this.pos.z + cos * reach * w.side, y = this.world.heightAt(x, z);
+      w.ground.set(x, y, z);
+      const touch = clamp(y + s.wheelR - (this.pos.y + rise * w.side - s.rest * 0.5), 0, s.rest * 1.1);
+      w.comp = dt ? ease(w.comp, touch, 45, dt) : touch;
+      if (!w.contact) {
+        w.slip *= 0.95;
+        w.spin += ((gas && !w.front ? s.top : this.speed) / s.wheelR) * dt;
+        continue;
+      }
+      w.mud = this.world.mudAt(x, z);
+      const spinning = !w.front && gas ? w.mud * 0.8 + Math.max(0, 1 - pace / 9) * 0.7 : 0;
+      w.slip = clamp(Math.abs(this.slide) * (w.front ? 0.5 : 2.2) * clamp(pace / 8, 0, 1) + Math.abs(this.bank) * pace * 0.012 + spinning, 0, 1);
+      w.spin += (this.speed / s.wheelR + (w.front ? 0 : w.slip * gas * 18)) * dt;
+      if (pace > 1.5) this.world.dig(x, z, dt * 0.5 * (0.4 + w.slip));
+    }
+  }
+
+  score(dt, contacts, slope) {
+    const [front, rear] = this.wheels;
+    if (rear.contact && !front.contact && this.pitch - Math.atan(slope) > 0.3) this.wheelie += dt;
+    else if (front.contact || !contacts) {
       if (this.wheelie > 1) this.events.push({ name: `WHEELIE ${this.wheelie.toFixed(1)}s`, points: Math.round(this.wheelie * 150) });
       this.wheelie = 0;
     }
+    const flat = Math.cos(this.pitch), gap = this.pos.y - this.world.rideAt(this.pos.x, this.pos.z);
+    if (flat < 0.2 && gap < this.spec.wheelR + 0.75) this.crash('upside down');
+  }
 
-    up.set(0, 1, 0).applyQuaternion(this.quat);
-    const ground = this.pos.y - this.world.heightAt(this.pos.x, this.pos.z);
-    const loopedOut = rear && pitch > 1.35;
-    const upsideDown = up.y < 0.15 && ground < this.spec.wheelR + 1.2;
-    if (loopedOut || upsideDown) this.crash(loopedOut ? 'looped out' : 'upside down');
+  /** After a wipeout: the bike drops, falls on its side and slides to a stop. */
+  fall(dt) {
+    const sin = Math.sin(this.course), cos = Math.cos(this.course);
+    this.speed = Math.max(0, Math.abs(this.speed) - 13 * dt) * Math.sign(this.speed);
+    this.climb -= G * dt;
+    this.pos.x += sin * this.speed * dt;
+    this.pos.z += cos * this.speed * dt;
+    this.pos.y += this.climb * dt;
+    const least = this.world.rideAt(this.pos.x, this.pos.z) + this.spec.wheelR - this.spec.rest * 0.2, down = this.pos.y <= least;
+    if (down) { this.pos.y = least; this.climb = Math.max(0, -this.climb * 0.25); }
+    for (const w of this.wheels) { w.contact = false; w.slip = 0; }
+    this.bank = ease(this.bank, 1.42 * (Math.sign(this.bank) || 1), down ? 7 : 2, dt);
+    this.pitch = ease(nearest(this.pitch), 0, down ? 6 : 1.5, dt);
+    this.slide += (this.speed / 14) * 3 * dt; // spins round as it slides
+    this.whip = ease(this.whip, 0, 6, dt);
+    this.lean = -this.bank;
+    this.airTime = this.pull = 0;
+    this.vel.set(sin * this.speed, this.climb, cos * this.speed);
+    this.place(dt, {});
   }
 
   crash(why) {

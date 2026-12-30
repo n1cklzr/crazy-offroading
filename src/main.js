@@ -150,7 +150,7 @@ function gridUp() {
   for (const r of rivals) r.reset();
   // settle onto the suspension before anyone sees it
   for (let i = 0; i < 240; i++) player.step(STEP, { throttle: 0, brake: 1, steer: 0, lean: 0, parked: true });
-  player.vel.set(0, player.vel.y, 0);
+  player.halt();
   player.events.length = 0;
   player.airTime = 0;
   model.dirty(0);
@@ -278,10 +278,7 @@ function collide() {
     const dx = player.pos.x - r.pos.x, dz = player.pos.z - r.pos.z, d = Math.hypot(dx, dz);
     if (d > radius * 2 || d < 0.01 || Math.abs(player.pos.y - r.pos.y) > 1.8) continue;
     const push = radius * 2 - d, nx = dx / d, nz = dz / d;
-    player.pos.x += nx * push * 0.5;
-    player.pos.z += nz * push * 0.5;
-    player.vel.x += nx * push * 3;
-    player.vel.z += nz * push * 3;
+    player.shove(nx * push * 0.5, nz * push * 0.5);
     r.lateral = clamp(r.lateral - (nx * -world.pointAt(r.s).tan.z + nz * world.pointAt(r.s).tan.x) * push, -TRACK_WIDTH / 2, TRACK_WIDTH / 2);
     r.speed *= 0.985;
   }
@@ -293,7 +290,7 @@ function simulate(dt) {
   controls.guide = opt.guide ? guideTo(player, world, state.s) : 0;
   const locked = !racing || player.crashed;
   player.step(dt, locked ? { throttle: 0, brake: 1, steer: 0, lean: 0, parked: true } : controls);
-  if (state.mode === 'countdown' || state.mode === 'menu') player.vel.set(0, player.vel.y, 0);
+  if (state.mode === 'countdown' || state.mode === 'menu') player.halt();
   if (!racing && state.mode !== 'finished') return;
 
   state.time += dt;
@@ -341,7 +338,7 @@ function handleEvents() {
         const gy = world.heightAt(player.pos.x, player.pos.z);
         effects.burst(player.pos.x, gy, player.pos.z, Math.min(2, e.impact), world.mudAt(player.pos.x, player.pos.z) > 0.2);
         audio.thud(e.impact);
-        state.shake = Math.min(1, e.impact * 0.5);
+        dipSpeed = -Math.min(2.6, e.impact * 2);
       }
     } else if (state.mode === 'race') {
       state.score += e.points;
@@ -366,7 +363,7 @@ function finish() {
 // ---------- camera ----------
 const camPos = new THREE.Vector3(), camLook = new THREE.Vector3(), want = new THREE.Vector3();
 const heading = new THREE.Vector3(0, 0, 1), dir = new THREE.Vector3();
-let camRise = 0, camTilt = 0;
+let camRise = 0, camTilt = 0, dip = 0, dipSpeed = 0;
 function updateCamera(dt, snap) {
   const spec = player.spec;
   if (state.mode === 'menu') {
@@ -377,10 +374,10 @@ function updateCamera(dt, snap) {
     camLook.copy(player.pos);
     camLook.y += 0.2;
   } else {
-    dir.set(0, 0, 1).applyQuaternion(player.quat);
-    if (player.vel.lengthSq() > 16 && player.speed > 0) dir.lerp(want.copy(player.vel).normalize(), 0.6);
-    dir.y = 0;
-    if (dir.lengthSq() > 0.01 && !player.crashed) heading.lerp(dir.normalize(), snap ? 1 : 1 - Math.exp(-dt * 7)).normalize();
+    // behind the line of travel, looking slightly into the corner
+    const facing = player.course - player.slide * 0.3 - player.bank * 0.1;
+    dir.set(Math.sin(facing), 0, Math.cos(facing));
+    if (!player.crashed) heading.lerp(dir, snap ? 1 : 1 - Math.exp(-dt * 8)).normalize();
     // Fixed to the bike, so it stays just as close flat out as it is on the start line. Only height is smoothed.
     const cine = state.camMode === 2, pace = clamp(Math.abs(player.speed) / spec.top, 0, 1.3);
     const dist = [2.35, 4, 6][state.camMode] + spec.base * 0.35 + pace * 0.3;
@@ -395,9 +392,15 @@ function updateCamera(dt, snap) {
   }
   camera.position.copy(camPos);
   state.shake *= Math.exp(-dt * 5);
-  const rough = opt.shake ? state.shake * 0.35 + (player.grounded ? Math.min(0.025, Math.abs(player.speed) * 0.0008) : 0) : 0;
-  camera.position.x += (Math.random() - 0.5) * rough;
-  camera.position.y += (Math.random() - 0.5) * rough;
+  // landings push the camera down once and it floats back; only a wipeout rattles it
+  const calm = Math.min(dt, 0.03);
+  dipSpeed += (-dip * 170 - dipSpeed * 19) * calm;
+  dip = snap ? 0 : dip + dipSpeed * calm;
+  if (opt.shake) {
+    camera.position.y += dip;
+    camera.position.x += (Math.random() - 0.5) * state.shake * 0.3;
+    camera.position.y += (Math.random() - 0.5) * state.shake * 0.3;
+  }
   camera.lookAt(camLook);
   if (state.mode !== 'menu') camera.rotateZ((camTilt = lerp(camTilt, state.camMode === 2 ? 0 : player.lean * 0.11, 1 - Math.exp(-dt * 6))));
   const fast = clamp(Math.abs(player.speed) / spec.top, 0, 1.3);
@@ -452,7 +455,7 @@ function updateHud(dt) {
 }
 
 // ---------- loop ----------
-let last = performance.now(), accumulator = 0, frames = 0, frameTime = 0;
+let last = performance.now(), smoothDt = 1 / 60, frames = 0, frameTime = 0;
 function frame(now) {
   const raw = Math.max(0, (now - last) / 1000);
   // slow machines drop frames rather than dropping into slow motion
@@ -472,8 +475,10 @@ function frame(now) {
       if (n < state.lastBeep && n <= 3) { state.lastBeep = n; audio.beep(n > 0 ? 440 : 880, n > 0 ? 0.15 : 0.5); }
       if (state.countdown <= 0) state.mode = 'race';
     }
-    accumulator += dt;
-    while (accumulator >= STEP) { simulate(STEP); accumulator -= STEP; }
+    // always simulate exactly up to the picture being drawn, in even steps: leftovers would show as judder
+    smoothDt = Math.abs(dt - smoothDt) < 0.004 ? lerp(smoothDt, dt, 0.1) : dt;
+    const steps = Math.max(1, Math.round(smoothDt / STEP));
+    for (let i = 0; i < steps; i++) simulate(smoothDt / steps);
 
     handleEvents();
     syncModel(model, player);

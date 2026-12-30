@@ -15,7 +15,7 @@ const CONTROL = [
 ];
 // Features are placed by fraction of a lap.
 const JUMPS = [
-  { at: 0.085, h: 2.6 }, { at: 0.265, h: 1.8 }, { at: 0.475, h: 3.2 },
+  { at: 0.085, h: 2.6 }, { at: 0.265, h: 1.8 }, { at: 0.475, h: 2.6 },
   { at: 0.655, h: 2.2 }, { at: 0.905, h: 2.8 },
 ];
 const WHOOPS = [{ from: 0.355, to: 0.405 }, { from: 0.765, to: 0.8 }];
@@ -39,6 +39,15 @@ export function createWorld() {
 
   // Height of the graded track along the lap, then jumps and whoops on top.
   const grade = path.map((p) => (fbm(p.x * 0.012 + 11, p.z * 0.012 + 3) - 0.45) * 11);
+  // how sharply the track turns, + to the right, smoothed over 20 m
+  const bends = path.map((_, i) => {
+    let sum = 0;
+    for (let k = -10; k <= 10; k++) {
+      const a = tangents[(i + k - 2 + count * 2) % count], b = tangents[(i + k + 2 + count * 2) % count];
+      sum += (a.z * -b.x + a.x * b.z) / (4 * step);
+    }
+    return sum / 21;
+  });
   const wrap = (d) => ((d % length) + length) % length;
   const delta = (a, b) => wrap(a - b + length / 2) - length / 2;
   // mud pits are levelled so that water can stand in them
@@ -58,7 +67,7 @@ export function createWorld() {
     }
     for (const w of WHOOPS) {
       const a = w.from * length, b = w.to * length;
-      if (s > a && s < b) h += Math.max(0, Math.sin(((s - a) / 4.2) * Math.PI * 2)) * 0.55;
+      if (s > a && s < b) h += (0.5 - 0.5 * Math.cos(((s - a) / 7.5) * Math.PI * 2)) * 0.42 * smooth(0, 8, Math.min(s - a, b - s)); // rollers
     }
     return h;
   };
@@ -71,6 +80,7 @@ export function createWorld() {
   const height = new Float32Array(N * N);
   const mud = new Float32Array(N * N);   // 0 dirt .. 1 deep mud
   const onTrack = new Float32Array(N * N);
+  const ride = new Float32Array(N * N);  // the ground as the bike's body feels it: the shape of the track without the small lumps
   const pool = new Float32Array(N * N).fill(-60); // height of the standing water, far below ground where there is none
 
   // Nearest path sample for every vertex, stamped outwards from the path.
@@ -92,7 +102,7 @@ export function createWorld() {
   for (let z = 0; z < N; z++) {
     for (let x = 0; x < N; x++) {
       const k = z * N + x, wx = x * CELL - HALF, wz = z * CELL - HALF;
-      let h = baseHeight(wx, wz);
+      let h = baseHeight(wx, wz), rides = h;
       if (dist[k] < R) {
         const i = near[k], p = path[i], t = tangents[i];
         // signed offsets relative to the path sample
@@ -102,15 +112,19 @@ export function createWorld() {
         const blend = 1 - smooth(TRACK_WIDTH * 0.55, R, d);
         const m = mudAt(s) * (1 - smooth(TRACK_WIDTH * 0.45, TRACK_WIDTH * 0.7, d));
         const onT = 1 - smooth(TRACK_WIDTH * 0.45, TRACK_WIDTH * 0.62, d);
-        const berm = Math.exp(-((d - TRACK_WIDTH * 0.68) ** 2) / 3) * 0.9;
-        const surface = grade[i] + feature(s) * onT + berm
-          - m * 0.55 + (fbm(wx * 0.22, wz * 0.22, 3) - 0.45) * (0.35 + m * 0.7);
-        h = lerp(h, surface, blend);
+        // corners are banked, with a tall berm round the outside to lean on
+        const out = Math.sign(bends[i]) * ((wx - p.x) * t.z - (wz - p.z) * t.x), sharp = Math.min(1, Math.abs(bends[i]) * 17) * (1 - m); // out: metres towards the outside
+        const berm = Math.exp(-((d - TRACK_WIDTH * 0.68) ** 2) / (out > 0 ? 3 + sharp * 7 : 3)) * (0.9 + (out > 0 ? sharp * 0.75 : 0));
+        const shape = grade[i] + feature(s) * onT + berm + clamp(out, -9, 9) * sharp * 0.13 - m * 0.55;
+        const lumps = (fbm(wx * 0.22, wz * 0.22, 3) - 0.45) * (0.35 + m * 0.7);
+        rides = lerp(h, shape + lumps * 0.3, blend);
+        h = lerp(h, shape + lumps, blend);
         mud[k] = clamp(m + Math.max(0, fbm(wx * 0.05, wz * 0.05) - 0.55) * 1.6 * onT, 0, 1);
         onTrack[k] = onT;
         for (const q of pools) if (Math.abs(delta(s, q.s)) < q.len * 0.62 && d < TRACK_WIDTH * 0.72) pool[k] = q.level;
       }
       height[k] = h;
+      ride[k] = rides;
     }
   }
 
@@ -123,6 +137,15 @@ export function createWorld() {
     return lerp(lerp(arr[k], arr[k + 1], fx), lerp(arr[k + N], arr[k + N + 1], fx), fz);
   }
   const heightAt = (x, z) => sample(height, x, z);
+  /** The body's ground, curved smoothly between the grid points so that its slope never jumps. */
+  function rideAt(x, z) {
+    const gx = clamp((x + HALF) / CELL, 1, N - 2.001), gz = clamp((z + HALF) / CELL, 1, N - 2.001);
+    const ix = Math.round(gx), iz = Math.round(gz), u = gx - ix, v = gz - iz;
+    const a = [0.5 * (0.5 - u) ** 2, 0.75 - u * u, 0.5 * (0.5 + u) ** 2], b = [0.5 * (0.5 - v) ** 2, 0.75 - v * v, 0.5 * (0.5 + v) ** 2];
+    let sum = 0;
+    for (let j = 0; j < 3; j++) for (let i = 0; i < 3; i++) sum += ride[(iz + j - 1) * N + ix + i - 1] * a[i] * b[j];
+    return sum;
+  }
   const normalAt = (x, z, out = new THREE.Vector3()) => out.set(
     heightAt(x - 0.6, z) - heightAt(x + 0.6, z), 1.2,
     heightAt(x, z - 0.6) - heightAt(x, z + 0.6)).normalize();
@@ -163,7 +186,7 @@ export function createWorld() {
 
   return {
     length, path, tangents, step, count, height, original, mud, onTrack, dirty,
-    heightAt, normalAt, mudAt: (x, z) => sample(mud, x, z), dig, pointAt, project, wrap, delta,
+    heightAt, normalAt, rideAt, trackAt: (x, z) => sample(onTrack, x, z), bends, mudAt: (x, z) => sample(mud, x, z), dig, pointAt, project, wrap, delta,
     JUMPS, MUD, pools, pool,
   };
 }

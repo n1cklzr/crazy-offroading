@@ -12,7 +12,7 @@ export function autopilot(v, world, s, lateral = 0) {
   const bend = Math.acos(clamp(a.dot(b), -1, 1));
   const target = clamp(30 - bend * 22, 10, 30);
   return {
-    steer: v.airTime > 0.05 ? 0 : clamp(-err * 2.4, -1, 1),
+    steer: clamp(-err * 2.4, -1, 1) * (v.airTime > 0.05 ? 0.6 : 1), // a little in the air too, to line up the landing
     throttle: v.speed < target ? 1 : 0,
     brake: v.speed > target + 4 ? 0.7 : 0,
     lean: 0,

@@ -8,7 +8,7 @@ Cinematic mud racing in the browser: race the Sur-Ron Light Bee X, Hyper Bee X a
 npm install
 npm run dev      # play with live reload
 npm run build    # writes the finished, self-contained index.html to the top folder
-npm test         # headless physics check: laps, wheelies, turning and slides at every speed, and a clumsy rider
+npm test         # headless riding check: laps, landings, shake, steering response, slides, wheelies and flips
 ```
 
 ## Hosting
@@ -40,7 +40,7 @@ Gamepads and touch screens work too.
 | `src/settings.js` | Quality presets and the settings screen |
 | `src/world.js` | Track layout, jumps, mud pits, deformable ground |
 | `src/specs.js` | The bikes and their tuning |
-| `src/vehicle.js` | Suspension, cornering, slides, wheelies, air control, tricks, crashes |
+| `src/vehicle.js` | How the bikes ride: suspension, lean and cornering, slides, wheelies, air control, tricks, wipeouts |
 | `src/rivals.js` | AI racers |
 | `src/bikes.js` | Unpacks the bike models; the shared mud-covered material |
 | `src/models.js` | Bike rig (wheels, chain, fork, swingarm, shock, levers) and the rider |

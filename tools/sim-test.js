@@ -1,98 +1,97 @@
-// Headless check: every bike must finish a lap without NaNs or excessive wipeouts.
+// Headless checks of the riding itself. Run with `npm test`.
 import { createWorld } from '../src/world.js';
 import { VEHICLES } from '../src/specs.js';
-import * as THREE from 'three';
 import { Vehicle, guideTo } from '../src/vehicle.js';
 import { autopilot } from '../src/autopilot.js';
 
-const rightOf = (v) => new THREE.Vector3(-1, 0, 0).applyQuaternion(v.quat);
-
+const dt = 1 / 120, near = (a) => Math.atan2(Math.sin(a), Math.cos(a)), deg = (a) => (a * 57.3).toFixed(0);
+const heading = (v) => { const q = v.quat; return Math.atan2(2 * (q.x * q.z + q.w * q.y), 1 - 2 * (q.x * q.x + q.y * q.y)); };
 let failed = false;
-for (const [key, spec] of Object.entries(VEHICLES)) {
-  const world = createWorld();
-  const v = new Vehicle(spec, world);
-  let s = 5, travelled = 0, crashes = 0, t = 0, top = 0, airs = 0;
+const check = (ok, key, text) => { failed ||= !ok; console.log(`${ok ? 'ok  ' : 'FAIL'} ${key.padEnd(6)} ${text}`); };
+
+/** Rides one lap with `rider(v, world, s)` and counts what a player would notice. */
+function lap(spec, rider) {
+  const world = createWorld(), v = new Vehicle(spec, world);
+  let s = 5, gone = 0, t = 0, off = 0, crashes = 0, plain = 0, air = 0, shake = 0, landings = 0, bounced = 0, sinceLand = 9, last = 0;
   v.reset(s);
-  const dt = 1 / 120;
-  while (travelled < world.length && t < 200) {
-    v.step(dt, autopilot(v, world, s));
+  while (gone < world.length && t < 150 && crashes < 20) {
+    v.step(dt, rider(v, world, s));
     t += dt;
     const p = world.project(v.pos.x, v.pos.z, s);
-    travelled += world.delta(p.s, s);
+    gone += world.delta(p.s, s);
     s = p.s;
-    top = Math.max(top, v.speed);
-    airs += v.events.filter((e) => e.name === 'LAND').length;
-    if (process.env.DEBUG && v.crashed) console.log(key, v.events.find((e) => e.crash)?.why, 'at', (s / world.length).toFixed(3), 'speed', v.speed.toFixed(1));
+    if (p.offset > 8.5) off += dt;
+    if (!world.JUMPS.some((j) => { const d = world.delta(s, j.at * world.length); return d > -14 && d < 55; })) {
+      plain += dt;
+      if (!v.grounded) air += dt;
+      shake += (near(v.pitch - last) / dt) ** 2 * dt;
+    }
+    last = v.pitch;
+    sinceLand += dt;
+    for (const e of v.events) if (e.name === 'LAND') { landings++; if (sinceLand < 0.6 && e.impact > 0.3) bounced++; sinceLand = 0; }
     v.events.length = 0;
-    if (v.crashed || p.offset > 20) { crashes++; v.reset(s); if (crashes > 20) break; }
+    if (v.crashed || p.offset > 24) { crashes++; v.reset(s); }
   }
-  const ok = travelled >= world.length && Number.isFinite(v.pos.x) && crashes <= 3;
-  failed ||= !ok;
-  console.log(`${ok ? 'ok  ' : 'FAIL'} ${key.padEnd(8)} lap ${t.toFixed(1)}s of ${world.length.toFixed(0)}m, top ${(top * 3.6).toFixed(0)} km/h, jumps ${airs}, wipeouts ${crashes}, ${((travelled / world.length) * 100).toFixed(0)}%`);
-
-  // bikes must be able to hold a wheelie
-  {
-    v.reset(5);
-    let best = 0;
-    for (let i = 0; i < 120 * 5; i++) {
-      v.step(dt, { throttle: i > 60 ? 0.8 : 0, lean: i > 90 ? 1 : 0 });
-      best = Math.max(best, v.wheelie);
-      if (v.crashed) break;
-    }
-    const w = best > 2;
-    failed ||= !w;
-    console.log(`${w ? 'ok  ' : 'FAIL'} ${key.padEnd(8)} wheelie held ${best.toFixed(1)}s`);
-  }
-}
-// The handling itself: full bar at any speed must turn the bike without spinning it or stopping it dead.
-{
-  const flat = { ...createWorld(), heightAt: () => 0, normalAt: (x, z, out) => out.set(0, 1, 0), mudAt: () => 0, dig() {} };
-  const dt = 1 / 120;
-  for (const [key, spec] of Object.entries(VEHICLES)) {
-    for (const [name, extra] of [['turn', {}], ['brake slide', { brake: 1, throttle: 0 }], ['boost slide', { boost: true, throttle: 1 }]]) {
-      let worst = 0, slowest = 1e9;
-      for (const pace of [8, 14, 20, 26]) {
-        const v = new Vehicle(spec, flat);
-        const hold = () => ({ throttle: v.speed < pace ? 1 : 0, brake: 0, steer: 0, lean: 0 });
-        for (let i = 0; i < 1200; i++) v.step(dt, hold());
-        let turned = 0;
-        for (let i = 0; i < 90; i++) {
-          v.step(dt, { ...hold(), ...extra, steer: 1 });
-          turned -= v.ang.y * dt;
-          if (v.speed > 3) worst = Math.max(worst, Math.abs(Math.atan2(v.vel.dot(rightOf(v)), v.speed)));
-        }
-        slowest = Math.min(slowest, turned / 0.75);
-        if (v.crashed || v.lean > -0.05) worst = 9; // right turn, so it must bank right
-      }
-      const good = worst < 0.75 && slowest > 0.4;
-      failed ||= !good;
-      console.log(`${good ? 'ok  ' : 'FAIL'} ${key.padEnd(8)} ${name}: ${(worst * 57.3).toFixed(0)}° slide at most, turns at least ${(slowest * 57.3).toFixed(0)}°/s`);
-    }
-  }
+  return { done: gone >= world.length && Number.isFinite(v.pos.x), t, off: off / t, crashes, air: air / plain, shake: Math.sqrt(shake / plain), landings, bounced };
 }
 
-// A clumsy rider: on/off steering, slow reactions, brakes late. Must stay on the track most of the time.
+/** Gas held all the way round, steering on or off, a fifth of a second behind: how most people play. */
+function thumbs() {
+  const queue = [];
+  return (v, world, s) => {
+    const { pos } = world.pointAt(s + 7 + v.speed * 0.5), off = near(Math.atan2(pos.x - v.pos.x, pos.z - v.pos.z) - heading(v));
+    queue.push(Math.abs(off) > 0.07 ? -Math.sign(off) : 0);
+    return { throttle: 1, brake: 0, lean: 0, steer: queue.length > 24 ? queue.shift() : 0, guide: guideTo(v, world, s) };
+  };
+}
+
+const flat = { ...createWorld(), heightAt: () => 0, rideAt: () => 0, normalAt: (x, z, out) => out.set(0, 1, 0), mudAt: () => 0, trackAt: () => 1, dig() {} };
 for (const [key, spec] of Object.entries(VEHICLES)) {
-  const world = createWorld(), v = new Vehicle(spec, world), dt = 1 / 120, queue = [];
-  let s = 5, travelled = 0, crashes = 0, t = 0, off = 0;
-  v.reset(s);
-  while (travelled < world.length && t < 150) {
-    const a = autopilot(v, world, s);
-    queue.push({ steer: Math.abs(a.steer) > 0.3 ? Math.sign(a.steer) : 0, brake: a.brake ? 1 : 0, throttle: a.brake ? 0 : 1, lean: 0 });
-    const input = { ...(queue.length > 24 ? queue.shift() : queue[0]) }; // a fifth of a second behind
-    input.guide = guideTo(v, world, s);
-    v.step(dt, input);
-    t += dt;
-    const p = world.project(v.pos.x, v.pos.z, s);
-    travelled += world.delta(p.s, s);
-    s = p.s;
-    if (p.offset > 9) off += dt;
-    if (process.env.DEBUG && v.crashed) console.log(key, v.events.find((e) => e.crash)?.why, 'at', (s / world.length).toFixed(3));
-    v.events.length = 0;
-    if (v.crashed || p.offset > 24) { crashes++; v.reset(s); if (crashes > 20) break; }
+  for (const [name, rider] of [['careful rider', autopilot], ['gas always on', thumbs()]]) {
+    const r = lap(spec, rider);
+    check(r.done && r.crashes === 0 && r.off < 0.03, key, `${name}: lap ${r.t.toFixed(1)}s, wipeouts ${r.crashes}, off track ${(r.off * 100).toFixed(0)}%`);
+    check(r.air < 0.05 && r.shake < 0.55 && r.bounced === 0, key, `${name}: off the ground ${(r.air * 100).toFixed(0)}% away from jumps, shake ${deg(r.shake)}°/s, ${r.landings} landings, ${r.bounced} bounced`);
   }
-  const good = travelled >= world.length && crashes <= 1 && off / t < 0.12;
-  failed ||= !good;
-  console.log(`${good ? 'ok  ' : 'FAIL'} ${key.padEnd(8)} clumsy rider: lap ${t.toFixed(1)}s, wipeouts ${crashes}, off track ${((off / t) * 100).toFixed(0)}% of the time`);
+
+  const v = new Vehicle(spec, flat);
+  const cruise = (pace) => { v.reset(0); for (let i = 0; i < 1200; i++) v.step(dt, { throttle: v.speed < pace ? 1 : 0 }); };
+  for (const pace of [6, 14, 21]) {
+    const hold = (steer) => ({ throttle: v.speed < pace ? 1 : 0, steer });
+    // one tap must be a nudge; a held turn must answer at once, lean the right way and stop when let go
+    cruise(pace);
+    let from = heading(v);
+    for (let i = 0; i < 100; i++) v.step(dt, hold(i < 12 ? 1 : 0));
+    const tap = Math.abs(near(heading(v) - from));
+    cruise(pace);
+    const rates = [];
+    let before = heading(v), leanOk = false;
+    for (let i = 0; i < 90; i++) { v.step(dt, hold(1)); const h = heading(v); rates.push(near(before - h) / dt); before = h; }
+    leanOk = v.lean < -0.1;
+    const reply = rates.findIndex((r) => r > 0.35) * dt, rate = rates.at(-1);
+    for (let i = 0; i < 48; i++) { v.step(dt, hold(0)); before = heading(v); }
+    v.step(dt, hold(0));
+    const left = Math.abs(near(heading(v) - before)) / dt;
+    check(tap < 0.2 && leanOk && reply >= 0 && reply < 0.13 && rate > 0.75 && left < 0.12, key,
+      `${(pace * 3.6).toFixed(0)} km/h: tap ${deg(tap)}°, answers in ${(reply * 1000).toFixed(0)}ms, turns ${deg(rate)}°/s, ${deg(left)}°/s left after letting go`);
+  }
+
+  // slides hold an angle and come back
+  for (const [name, extra] of [['brake slide', { brake: 1, throttle: 0 }], ['boost slide', { boost: true, throttle: 1 }]]) {
+    cruise(20);
+    let widest = 0;
+    for (let i = 0; i < 100; i++) { v.step(dt, { ...extra, steer: 1 }); widest = Math.max(widest, Math.abs(v.slide)); }
+    for (let i = 0; i < 60; i++) v.step(dt, { throttle: 1 });
+    check(widest > 0.2 && widest < 0.7 && Math.abs(v.slide) < 0.05 && !v.crashed, key, `${name}: ${deg(widest)}° at most, ${deg(Math.abs(v.slide))}° half a second after letting go`);
+  }
+
+  // wheelie, and a backflip off a big jump that lands
+  cruise(5);
+  let wheelie = 0;
+  for (let i = 0; i < 480; i++) { v.step(dt, { throttle: 0.8, lean: 1 }); wheelie = Math.max(wheelie, v.wheelie); }
+  check(wheelie > 2 && !v.crashed, key, `wheelie held ${wheelie.toFixed(1)}s`);
+  cruise(20);
+  v.pos.y += 0.5; v.climb = 11; v.events.length = 0;
+  for (let i = 0; i < 300; i++) v.step(dt, { throttle: 1, lean: v.airTime > 0 && v.spinAccum < 4.4 ? 1 : 0 });
+  check(!v.crashed && v.events.some((e) => e.name === 'BACKFLIP'), key, `backflip lands: ${v.events.map((e) => e.name).join(', ')}`);
 }
 process.exit(failed ? 1 : 0);

@@ -41,10 +41,10 @@ export function createRivals(scene, world) {
         const turn = a.x * b.z - a.z * b.x;
         const mud = world.mudAt(here.pos.x, here.pos.z);
         const gap = clamp((playerTotal - this.total) / 80, -1, 1); // rubber band keeps the pack close
-        let target = spec.top * 0.82 * this.skill * (1 - Math.min(0.45, bend * 0.5)) * (1 - mud * 0.25) * (1 + gap * 0.16);
+        let target = spec.top * 0.92 * this.skill * (1 - Math.min(0.45, bend * 0.5)) * (1 - mud * 0.25) * (1 + gap * 0.16);
         if (!racing) target = 0;
         this.brake = racing && !this.air && this.speed > target + 0.6 ? 1 : 0;
-        if (!this.air) this.speed += clamp(target - this.speed, -16 * dt, (spec.drive / spec.mass) * 0.75 * dt);
+        if (!this.air) this.speed += clamp(target - this.speed, -16 * dt, spec.pull * 0.75 * dt);
         this.line = lerp(this.line, Math.sin(this.total * 0.021 + i * 1.7) * TRACK_WIDTH * 0.25, dt * 0.4);
         this.lateral = lerp(this.lateral, this.line, racing ? dt * 0.7 : 0);
         this.s = world.wrap(this.s + this.speed * dt);

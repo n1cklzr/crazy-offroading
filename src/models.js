@@ -97,24 +97,24 @@ function makeRider(body, head, material, color) {
   s.limb(boot, [[0.12, 0.06], [0.14, 0.069], [0.3, 0.056], [LEG[1], 0.05, 0.056], [LEG[1] + 0.03, 0.03]]);
   s.box(pale, 0.07, 0.17, 0.02, 0.008, 0, 0.25, 0.058, 0.05);
   const shin = s.done();
-  s = sculpt();
   const [px, py, pz] = head.peg;
-  for (const x of [-1, 1]) {
+  const makeBoot = (x) => {
+    s = sculpt();
     s.box(boot, 0.09, 0.085, 0.26, 0.035, x * px, py + 0.055, pz + 0.045, 0.06);
     s.box(dark, 0.094, 0.022, 0.275, 0.008, x * px, py + 0.02, pz + 0.045, 0.06);
-  }
-  piece(s.done());
+    return piece(s.done());
+  };
 
   const limbs = [-1, 1].map((x) => ({
-    x, arm: [piece(upperArm), piece(forearm)], leg: [piece(thigh), piece(shin)],
+    x, boot: makeBoot(x), arm: [piece(upperArm), piece(forearm)], leg: [piece(thigh), piece(shin)],
     ankle: V(x * px, py + 0.1, pz - 0.02), shoulder: V(x * 0.185, 0.425, 0), hip: V(x * 0.09, -0.01, 0.02),
   }));
   body.add(rider);
   const seat = head.seat[2];
-  return { rider, torso, skull: skullMesh, limbs, hips: V(0, seat[1] + 0.1, seat[2] - 0.02), pose: { y: 0, z: 0, tilt: 0.36 } };
+  return { rider, torso, skull: skullMesh, limbs, hips: V(0, seat[1] + 0.1, seat[2] - 0.02), pose: { y: 0, z: 0, tilt: 0.36, leg: 0 } };
 }
 
-const a_ = V(), b_ = V(), pole = V(), mid = V(), side = V(), front = V(), basis = new THREE.Matrix4();
+const boot = V(), a_ = V(), b_ = V(), pole = V(), mid = V(), side = V(), front = V(), basis = new THREE.Matrix4();
 function aim(mesh, from, to) {
   a_.subVectors(to, from).normalize();
   side.crossVectors(a_, front.copy(pole)).normalize();
@@ -332,6 +332,8 @@ export function makeVehicle(spec, { riderColor = 0xd9480f, detailed = true } = {
       torso.rotation.set(pose.tilt, angle0(v) * 0.35, v.lean * 0.18 + v.whip * 0.3);
       skull.rotation.set(0.1 - pose.tilt, angle0(v) * 0.5, -v.lean * 0.1);
       torso.updateMatrix();
+      const out = clamp((Math.abs(v.lean) - 0.42) * 4, 0, 1) * (air || wheelie ? 0 : 1);
+      pose.leg += (out * Math.sign(v.lean) - pose.leg) * soft * 1.4; // inside boot comes off the peg in a hard corner
       for (const l of limbs) {
         hand.copy(grip);
         hand.x *= l.x;
@@ -342,7 +344,14 @@ export function makeVehicle(spec, { riderColor = 0xd9480f, detailed = true } = {
         reach(l.arm, ARM, from, hand);
         from.copy(l.hip).applyMatrix4(torso.matrix);
         pole.set(l.x * 0.32, 0.25, 1);
-        reach(l.leg, LEG, from, l.ankle);
+        const dab = clamp(pose.leg * l.x, 0, 1);
+        boot.copy(l.ankle);
+        boot.x += l.x * 0.17 * dab;
+        boot.y += 0.06 * dab;
+        boot.z += 0.42 * dab;
+        l.boot.position.subVectors(boot, l.ankle);
+        l.boot.rotation.x = -0.25 * dab;
+        reach(l.leg, LEG, from, boot);
       }
     },
   };
