@@ -16,7 +16,7 @@ page.on('pageerror', (e) => errors.push(e.stack.slice(0, 400)));
 page.on('console', (m) => ['error', 'warning'].includes(m.type()) && !m.text().includes('GPU stall') && errors.push(m.text().slice(0, 300)));
 await page.addInitScript((r) => localStorage.setItem('offroad-beasts.settings', JSON.stringify({ preset: 'medium', scenery: 0.35, renderer: r })), webgpu ? 'auto' : 'webgl');
 // file:// is not a secure context for WebGPU everywhere, so serve from localhost
-const html = readFileSync(new URL('../dist/index.html', import.meta.url));
+const html = readFileSync(new URL('../index.html', import.meta.url));
 const server = createServer((_, res) => res.writeHead(200, { 'content-type': 'text/html' }).end(html)).listen(0);
 await page.goto(`http://localhost:${server.address().port}/`);
 const shot = (name) => page.screenshot({ path: `${out}/${api}-${scene}-${name}.png`, timeout: 60000 });

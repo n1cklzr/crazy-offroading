@@ -1,5 +1,5 @@
 """Draws the app icon: a knobbly tyre and a B pressed into dirt. Usage: python tools/icon.py <Anton font file>
-Needs numpy, pillow and opencv. Writes to public/."""
+Needs numpy, pillow and opencv. Writes to web/public/."""
 import math
 import os
 import sys
@@ -7,7 +7,7 @@ import cv2
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
-OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'public')
+OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'web', 'public')
 N = 1024
 rng = np.random.default_rng(11)
 step = lambda a, b, v: (lambda t: t * t * (3 - 2 * t))(np.clip((v - a) / (b - a), 0, 1))

@@ -7,14 +7,15 @@ Cinematic mud racing in the browser: race the Sur-Ron Light Bee X, Hyper Bee X a
 ```
 npm install
 npm run dev      # play with live reload
-npm run build    # one self-contained dist/index.html you can open directly
+npm run build    # writes the finished, self-contained index.html to the top folder
 npm test         # headless physics check: every bike laps the course
 ```
 
 ## Hosting
 
-Every push to `main` tests, builds and puts the game online at https://n1cklzr.github.io/crazy-offroading/
-(needs **Settings → Pages → Source: GitHub Actions** set once). From there browsers can install it as an app that also
+GitHub Pages serves the top folder of the branch chosen in **Settings → Pages** at
+https://n1cklzr.github.io/crazy-offroading/. `index.html`, `sw.js`, the manifest and the icons there are built files: edit
+`web/` and `src/`, run `npm run build`, and commit the result. From there browsers can install it as an app that also
 works offline. The icon is drawn by `tools/icon.py`.
 
 ## Controls
