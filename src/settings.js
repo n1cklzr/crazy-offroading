@@ -6,7 +6,7 @@ export const PRESETS = {
   ultra:  { scale: 1.5,  shadows: 4096, bloom: true,  aa: true,  scenery: 1,    particles: 1.6, distance: 700, blur: true,  ao: true,  water: true,  rays: true },
 };
 
-const EXTRAS = { renderer: 'auto', autoRes: true, guide: 0.75, splatter: true, shake: true, fps: false, volume: 0.7 };
+const EXTRAS = { renderer: 'auto', autoRes: true, help: 1, splatter: true, shake: true, fps: false, volume: 0.7 };
 
 export const OPTIONS = [
   { group: 'Graphics' },
@@ -25,7 +25,7 @@ export const OPTIONS = [
   { key: 'renderer', label: 'Renderer (reloads)', choices: [['auto', 'WebGPU'], ['webgl', 'WebGL 2']] },
   { key: 'autoRes', label: 'Lower quality if slow', choices: [[false, 'Off'], [true, 'On']] },
   { group: 'Game' },
-  { key: 'guide', label: 'Steering help', choices: [[0, 'Off'], [0.75, 'Normal'], [0.95, 'Strong']] },
+  { key: 'help', label: 'Riding help', choices: [[1, 'Normal'], [0.5, 'Light'], [0, 'Off: raw physics']] },
   { key: 'splatter', label: 'Mud on camera', choices: [[false, 'Off'], [true, 'On']] },
   { key: 'shake', label: 'Camera shake', choices: [[false, 'Off'], [true, 'On']] },
   { key: 'fps', label: 'Frame rate counter', choices: [[false, 'Off'], [true, 'On']] },

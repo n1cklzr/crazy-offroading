@@ -2,21 +2,28 @@
 const KEYS = {
   KeyW: 'gas', ArrowUp: 'gas', KeyS: 'brake', ArrowDown: 'brake',
   KeyA: 'left', ArrowLeft: 'left', KeyD: 'right', ArrowRight: 'right',
-  ShiftLeft: 'back', ShiftRight: 'back', KeyQ: 'back', KeyE: 'fwd', Space: 'boost',
+  ShiftLeft: 'back', ShiftRight: 'back', KeyQ: 'back', KeyE: 'fwd', Space: 'rear',
 };
+// With one hand on W and S the other is free: the up and down arrows then move the rider's weight, like the second stick
+// of a gamepad. Ride with the arrows alone and they stay gas and brake.
+const WEIGHT = { ArrowUp: 'fwd', ArrowDown: 'back' };
 
 export function createInput(onAction) {
   const held = new Set(), touch = new Set();
+  let twoHands = false, lastWS = -1e9;
+  const job = (code) => (twoHands && WEIGHT[code]) || KEYS[code];
   let thumb = 0; // where the steering thumb is, -1 (left) to 1 (right)
   const actions = { KeyR: 'reset', KeyC: 'camera', KeyM: 'mute', Escape: 'menu', KeyP: 'menu' };
   addEventListener('keydown', (e) => {
+    if (e.code === 'KeyW' || e.code === 'KeyS') { twoHands = true; lastWS = e.timeStamp; }
+    else if (WEIGHT[e.code] && !held.has('KeyW') && !held.has('KeyS') && e.timeStamp - lastWS > 6000) twoHands = false;
     if (KEYS[e.code]) { held.add(e.code); if (!e.target.closest?.('button, select')) e.preventDefault(); }
     if (actions[e.code] && !e.repeat) onAction(actions[e.code]);
   });
-  addEventListener('keyup', (e) => held.delete(e.code));
+  addEventListener('keyup', (e) => { held.delete(e.code); if (e.code === 'KeyW' || e.code === 'KeyS') lastWS = e.timeStamp; });
   addEventListener('blur', () => { held.clear(); touch.clear(); thumb = 0; });
 
-  // Fingers are followed across the buttons, so a thumb can roll from gas to boost without lifting.
+  // Fingers are followed across the buttons, so a thumb can roll from gas to brake without lifting.
   const root = document.getElementById('touch'), pad = document.getElementById('steer'), arrows = pad.querySelectorAll('button');
   const fingers = new Map(); // pointer id → button name, or 'steer'
   const show = () => {
@@ -58,22 +65,22 @@ export function createInput(onAction) {
   let padButtons = [];
   return {
     read() {
-      const has = (n) => touch.has(n) || [...held].some((k) => KEYS[k] === n);
+      const has = (n) => touch.has(n) || [...held].some((k) => job(k) === n);
       const state = {
-        throttle: has('gas') || has('boost') ? 1 : 0,
+        throttle: has('gas') ? 1 : 0,
         brake: has('brake') ? 1 : 0,
         steer: (has('right') ? 1 : 0) - (has('left') ? 1 : 0) || thumb,
         lean: (has('back') ? 1 : 0) - (has('fwd') ? 1 : 0),
-        boost: has('boost'),
+        rear: has('rear') ? 1 : 0,
       };
       const pad = [...(navigator.getGamepads?.() ?? [])].find(Boolean);
       if (pad) {
         const dead = (a) => (Math.abs(a) < 0.15 ? 0 : a);
         state.steer ||= dead(pad.axes[0] ?? 0);
-        state.lean ||= dead(pad.axes[1] ?? 0);
+        state.lean ||= dead(pad.axes[3] ?? 0); // right stick: pull back to lift the front
         state.throttle ||= pad.buttons[7]?.value ?? 0;
         state.brake ||= pad.buttons[6]?.value ?? 0;
-        state.boost ||= !!pad.buttons[0]?.pressed;
+        state.rear ||= pad.buttons[0]?.pressed || pad.buttons[1]?.pressed ? 1 : 0;
         const pressed = pad.buttons.map((b) => b.pressed);
         if (pressed[3] && !padButtons[3]) onAction('reset');
         if (pressed[2] && !padButtons[2]) onAction('camera');

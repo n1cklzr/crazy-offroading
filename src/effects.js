@@ -86,7 +86,7 @@ function createParticles(scene, { max, soft, gravity, opacity }) {
 }
 
 export function createEffects(scene, lensCanvas) {
-  const clods = createParticles(scene, { max: 3200, soft: false, gravity: 14, opacity: 1 });
+  const clods = createParticles(scene, { max: 3200, soft: false, gravity: 9.81, opacity: 1 });
   const haze = createParticles(scene, { max: 700, soft: true, gravity: -0.6, opacity: 0.34 });
   const lens = lensCanvas.getContext('2d');
   const drops = [];

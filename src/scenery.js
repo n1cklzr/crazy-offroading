@@ -281,7 +281,7 @@ export function buildTerrain(scene, world, renderer) {
       for (const g of hit) g.attributes.position.needsUpdate = g.attributes.normal.needsUpdate = true;
     },
     reset() {
-      for (const k of touched) { h[k] = world.original[k]; world.dirty.add(k); }
+      for (const k of touched) world.restore(k);
       touched.clear();
       waiting = 0;
       paint(worn.page, true);
@@ -540,7 +540,7 @@ export function buildProps(scene, world) {
     scene.add(g);
   };
   gate(0, 'OFF-ROAD BEASTS');
-  gate(world.length * 0.475, 'SEND IT');
+  gate(world.length * world.JUMPS[4].at, 'SEND IT');
   gate(world.length * 0.845, 'THE SWAMP');
 
   let distance = 480;

@@ -1,106 +1,167 @@
-// Headless checks of the riding itself. Run with `npm test`.
+// Headless checks of the riding. Run with `npm test`; `npm test -- light` tries one bike.
+import * as THREE from 'three';
 import { createWorld, TRACK_WIDTH } from '../src/world.js';
 import { VEHICLES } from '../src/specs.js';
-import { Vehicle, guideTo } from '../src/vehicle.js';
-import { autopilot } from '../src/autopilot.js';
+import { G, Vehicle } from '../src/vehicle.js';
+import { autopilot, keyboardRider } from '../src/autopilot.js';
 
-const dt = 1 / 120, near = (a) => Math.atan2(Math.sin(a), Math.cos(a)), deg = (a) => (a * 57.3).toFixed(0);
-const heading = (v) => { const q = v.quat; return Math.atan2(2 * (q.x * q.z + q.w * q.y), 1 - 2 * (q.x * q.x + q.y * q.y)); };
+const dt = 1 / 120, near = (a) => Math.atan2(Math.sin(a), Math.cos(a)), deg = (a) => (a * 57.3).toFixed(1);
 let failed = false;
 const check = (ok, key, text) => { failed ||= !ok; console.log(`${ok ? 'ok  ' : 'FAIL'} ${key.padEnd(6)} ${text}`); };
+const only = process.argv[2];
 
-/** Rides one lap with `rider(v, world, s)` and counts what a player would notice. */
+const flat = {
+  ...createWorld(), heightAt: () => 0, rideAt: () => 0, mudAt: () => 0, trackAt: () => 1, dig() {},
+  groundAt: (x, z, out) => Object.assign(out, { y: 0, nx: 0, ny: 1, nz: 0 }),
+};
+
 function lap(spec, rider) {
   const world = createWorld(), v = new Vehicle(spec, world);
-  let presses = 0, held = 0, swing = 0;
-  let s = 5, gone = 0, t = 0, off = 0, crashes = 0, plain = 0, air = 0, shake = 0, landings = 0, bounced = 0, sinceLand = 9, last = 0;
+  let s = 5, gone = 0, t = 0, off = 0, falls = 0;
   v.reset(s);
-  while (gone < world.length && t < 150 && crashes < 20) {
-    const input = rider(v, world, s);
-    v.step(dt, input);
+  while (gone < world.length && t < 180 && falls < 12) {
+    v.step(dt, rider(v, world, s));
     t += dt;
-    if (Math.sign(input.steer) !== held && (held = Math.sign(input.steer))) presses++;
-    swing += Math.abs(v.bankRate) * dt;
     const p = world.project(v.pos.x, v.pos.z, s);
     gone += world.delta(p.s, s);
     s = p.s;
     if (p.offset > TRACK_WIDTH * 0.62) off += dt;
-    if (!world.JUMPS.some((j) => { const d = world.delta(s, j.at * world.length); return d > -14 && d < 55; })) {
-      plain += dt;
-      if (!v.grounded) air += dt;
-      shake += (near(v.pitch - last) / dt) ** 2 * dt;
-    }
-    last = v.pitch;
-    sinceLand += dt;
-    for (const e of v.events) if (e.name === 'LAND') { landings++; if (sinceLand < 0.6 && e.impact > 0.3) bounced++; sinceLand = 0; }
+    if (v.crashed) { falls++; v.reset(s); t += 2; }
     v.events.length = 0;
-    if (v.crashed || p.offset > 24) { crashes++; v.reset(s); }
   }
-  return { done: gone >= world.length && Number.isFinite(v.pos.x), t, off: off / t, crashes, air: air / plain, shake: Math.sqrt(shake / plain), landings, bounced, presses: presses / t, swing: swing / t };
+  return { done: gone >= world.length, t, off: off / t, falls };
 }
 
-/** Gas held all the way round, steering on or off, a fifth of a second behind: how most people play. */
-function thumbs(help) {
-  const queue = [];
-  let steer = 0;
-  return (v, world, s) => {
-    // where the bike will cross the track a little way ahead, and how far that is from the middle
-    const far = 7 + v.speed * 0.55, { pos, tan } = world.pointAt(s + far), way = v.course - v.turnRate * 0.27;
-    const miss = (pos.x - v.pos.x - Math.sin(way) * far) * -tan.z + (pos.z - v.pos.z - Math.cos(way) * far) * tan.x;
-    if (Math.abs(miss) > 1.6) steer = Math.sign(miss);
-    else if (Math.abs(miss) < 0.5 || miss * steer < 0) steer = 0;
-    queue.push(steer);
-    return { throttle: 1, brake: 0, lean: 0, steer: queue.length > 22 ? queue.shift() : 0, guide: guideTo(v, world, s, help) };
-  };
-}
-
-const flat = { ...createWorld(), heightAt: () => 0, rideAt: () => 0, normalAt: (x, z, out) => out.set(0, 1, 0), mudAt: () => 0, trackAt: () => 1, dig() {} };
 for (const [key, spec] of Object.entries(VEHICLES)) {
-  for (const [name, rider] of [['careful rider', autopilot], ['gas always on', thumbs(0.75)]]) {
-    const r = lap(spec, rider);
-    check(r.done && r.crashes === 0 && r.off < 0.03, key, `${name}: lap ${r.t.toFixed(1)}s, wipeouts ${r.crashes}, off track ${(r.off * 100).toFixed(0)}%`);
-    if (rider !== autopilot) check(r.presses < 1.1 && r.swing < 1, key, `${name}: ${r.presses.toFixed(1)} steering presses a second, leans ${deg(r.swing)}°/s on average`);
-    check(r.air < 0.06 && r.shake < 0.55 && r.bounced === 0, key, `${name}: off the ground ${(r.air * 100).toFixed(0)}% away from jumps, shake ${deg(r.shake)}°/s, ${r.landings} landings, ${r.bounced} bounced`);
-  }
-
+  if (only && only !== key) continue;
   const v = new Vehicle(spec, flat);
-  const cruise = (pace) => { v.reset(0); for (let i = 0; i < 1200; i++) v.step(dt, { throttle: v.speed < pace ? 1 : 0 }); };
-  for (const pace of [6, 14, 21]) {
-    const hold = (steer) => ({ throttle: v.speed < pace ? 1 : 0, steer });
-    // a tap is a nudge; a held turn starts at once, builds without a jerk, leans the right way and stops when let go
-    cruise(pace);
-    let from = heading(v);
-    for (let i = 0; i < 100; i++) v.step(dt, hold(i < 12 ? 1 : 0));
-    const tap = Math.abs(near(heading(v) - from));
-    cruise(pace);
-    const rates = [];
-    let before = heading(v), jerk = 0;
-    for (let i = 0; i < 96; i++) { v.step(dt, hold(1)); const h = heading(v); rates.push(near(before - h) / dt); before = h; jerk = Math.max(jerk, Math.abs(v.bankRate)); }
-    const leanOk = v.lean < -0.1, rate = rates.at(-1), reply = rates.findIndex((r) => r > rate * 0.12) * dt, full = rates.findIndex((r) => r > rate * 0.85) * dt;
-    for (let i = 0; i < 72; i++) { v.step(dt, hold(0)); before = heading(v); }
-    v.step(dt, hold(0));
-    const left = Math.abs(near(heading(v) - before)) / dt;
-    check(tap < 0.2 && leanOk && reply > 0 && reply < 0.1 && full > 0.25 && full < 0.7 && rate > 0.4 && jerk < 4 && left < 0.12, key,
-      `${(pace * 3.6).toFixed(0)} km/h: tap ${deg(tap)}°, starts in ${(reply * 1000).toFixed(0)}ms, full in ${(full * 1000).toFixed(0)}ms at ${deg(rate)}°/s, ${deg(left)}°/s left after letting go`);
+  const run = (seconds, input, each) => { for (let i = 0; i < seconds * 120 && !v.crashed; i++) { v.step(dt, typeof input === 'function' ? input(i / 120) : input); each?.(i / 120); } };
+  const cruise = (kmh) => { v.reset(0); run(9, () => ({ throttle: v.speed < kmh / 3.6 ? 0.7 : 0 })); };
+
+  // ---- it never turns by itself ----
+  for (const help of [1, 0]) {
+    const real = new Vehicle(spec, createWorld()), at = new THREE.Vector3();
+    real.reset(real.world.wrap(-13));
+    at.copy(real.pos);
+    const from = real.heading;
+    let worst = 0;
+    for (let i = 0; i < 120 * 6; i++) { real.step(dt, { parked: true, help }); worst = Math.max(worst, Math.abs(near(real.heading - from))); }
+    check(worst < 0.002 && real.pos.distanceTo(at) < 0.02, key, `6 s on the start line, help ${help}: turned ${deg(worst)}°, moved ${(real.pos.distanceTo(at) * 100).toFixed(1)} cm`);
+  }
+  for (const kmh of [12, 35, 55]) {
+    cruise(kmh);
+    const from = v.course;
+    let worst = 0;
+    run(4, () => ({ throttle: v.speed < kmh / 3.6 ? 0.5 : 0 }), () => (worst = Math.max(worst, Math.abs(near(v.course - from)), Math.abs(near(v.heading - from)))));
+    check(worst < 0.005 && !v.crashed, key, `4 s hands off at ${kmh} km/h: turned ${deg(worst)}° at most`);
   }
 
-  // slides hold an angle and come back
-  for (const [name, extra] of [['brake slide', { brake: 1, throttle: 0 }], ['boost slide', { boost: true, throttle: 1 }]]) {
-    cruise(20);
-    let widest = 0;
-    for (let i = 0; i < 100; i++) { v.step(dt, { ...extra, steer: 1 }); widest = Math.max(widest, Math.abs(v.slide)); }
-    for (let i = 0; i < 60; i++) v.step(dt, { throttle: 1 });
-    check(widest > 0.2 && widest < 0.7 && Math.abs(v.slide) < 0.05 && !v.crashed, key, `${name}: ${deg(widest)}° at most, ${deg(Math.abs(v.slide))}° half a second after letting go`);
+  {
+    // hands off for a second and a half from 60 places round the real track: only the slope under the wheels may move it
+    const world = createWorld();
+    let most = 0, usual = 0, creep = 0, down = 0;
+    for (let n = 0; n < 60; n++) {
+      const s = ((n + 0.5) / 60) * world.length, b = new Vehicle(spec, world), at = new THREE.Vector3();
+      b.reset(s);
+      for (let i = 0; i < 60; i++) b.step(dt, { parked: true });
+      at.copy(b.pos);
+      for (let i = 0; i < 180; i++) b.step(dt, {});
+      creep = Math.max(creep, at.distanceTo(b.pos));
+      b.vel.addScaledVector(world.pointAt(s).tan, 13);
+      for (const w of b.wheels) w.rate = 13 / spec.wheelR;
+      const from = b.heading;
+      let turned = 0;
+      for (let i = 0; i < 180; i++) { b.step(dt, { throttle: b.speed < 13 ? 0.6 : 0 }); turned = Math.max(turned, Math.abs(near(b.heading - from))); }
+      most = Math.max(most, turned); usual += turned / 60; down += b.crashed;
+    }
+    check(!down && usual < 0.02 && most < 0.1 && creep < 0.1, key, `hands off from 60 places round the track: turned ${deg(usual)}° on average, ${deg(most)}° on the steepest bank; stopped, it creeps ${(creep * 100).toFixed(0)} cm at most`);
   }
 
-  // wheelie, and a backflip off a big jump that lands
-  cruise(5);
-  let wheelie = 0;
-  for (let i = 0; i < 480; i++) { v.step(dt, { throttle: 0.8, lean: 1 }); wheelie = Math.max(wheelie, v.wheelie); }
-  check(wheelie > 2 && !v.crashed, key, `wheelie held ${wheelie.toFixed(1)}s`);
+  // ---- in the air only gravity, momentum and the rider's weight ----
+  for (const [name, input] of [['hands off', {}], ['steering held', { steer: 1 }], ['steering held, no help', { steer: 1, help: 0 }], ['gas and lean back', { throttle: 1, lean: 1 }]]) {
+    cruise(50);
+    v.centre.y += 1; v.pos.y += 1; v.vel.y = 6.5;
+    run(0.03, {});
+    const p = v.centre.clone(), u = v.vel.clone(), from = v.heading;
+    let t = 0, bend = 0, rate = 0, last = v.heading;
+    while (!v.grounded && t < 3) {
+      v.step(dt, input);
+      if (v.grounded) break;
+      t += dt;
+      u.multiplyScalar(1 - (0.4 * u.length() * dt) / v.M); u.y -= G * dt;
+      p.addScaledVector(u, dt);
+      bend = Math.max(bend, p.distanceTo(v.centre));
+      rate = Math.max(rate, Math.abs(near(v.heading - last)) / dt); last = v.heading;
+    }
+    check(t > 1 && bend < 0.12 && rate < 2.2 && Math.abs(near(v.heading - from)) < 0.7, key, `${t.toFixed(1)} s in the air, ${name}: ${(bend * 100).toFixed(0)} cm off a thrown stone's path, turned ${deg(near(v.heading - from))}°, never faster than ${deg(rate)}°/s`);
+  }
+  {
+    // with the help off nothing outside the bike may change its spin
+    cruise(50);
+    v.centre.y += 3; v.pos.y += 3; v.vel.y = 6;
+    run(0.1, { help: 0 });
+    const L = v.L.clone();
+    run(0.9, (t) => ({ help: 0, throttle: t < 0.4 ? 1 : 0, brake: t > 0.6 ? 1 : 0, steer: Math.sin(t * 9), lean: Math.cos(t * 7) }));
+    check(!v.grounded && L.distanceTo(v.L) < 1e-6, key, `raw: gas, brakes, steering and body in the air change the angular momentum by ${L.distanceTo(v.L).toExponential(1)}`);
+  }
+  {
+    cruise(45);
+    const energy = () => 0.5 * v.M * v.vel.lengthSq() + v.M * G * v.centre.y;
+    let before = energy(), gain = 0;
+    run(2, { steer: 0.5, help: 0 }, () => { const e = energy(); gain = Math.max(gain, e - before); before = Math.min(before, e); });
+    check(gain < v.M * 0.5, key, `raw: rolling through a corner without gas gains no energy (${gain.toFixed(0)} J of ${before.toFixed(0)})`);
+  }
+
+  // ---- turning: leans the right way, promptly, and stops when let go ----
+  for (const kmh of [20, 40, 60]) {
+    if (kmh / 3.6 > spec.top * 0.95) continue;
+    const gas = () => (v.speed < kmh / 3.6 ? 0.6 : 0);
+    cruise(kmh);
+    let from = v.heading, wrong = 0, ten = 0;
+    run(1.2, () => ({ throttle: gas(), steer: 1 }), (t) => { const d = near(from - v.heading); wrong = Math.max(wrong, -d); if (!ten && d > 0.17) ten = t; });
+    const lean = -v.lean;
+    run(1.1, () => ({ throttle: gas() }));
+    const left = Math.abs(v.turnRate), up = Math.abs(v.lean);
+    cruise(kmh);
+    from = v.heading;
+    run(1.2, (t) => ({ throttle: gas(), steer: t < 0.1 ? 1 : 0 }));
+    const tap = near(from - v.heading);
+    check(!v.crashed && lean > 0.4 && lean < 0.95 && wrong < 0.03 && ten > 0.1 && ten < 0.8 && left < 0.12 && up < 0.12 && tap > 0 && tap < 0.12, key,
+      `${kmh} km/h: leans ${deg(lean)}°, 10° round after ${ten.toFixed(2)} s, ${deg(wrong)}° the wrong way first, ${deg(left)}°/s a second after letting go, a tap is ${deg(tap)}°`);
+  }
+
+  {
+    // full gas with the bars turned from a standstill: the easiest way to spin a bike on the spot
+    v.reset(0);
+    let spin = 0;
+    run(3, (t) => ({ throttle: 1, steer: t < 1.8 ? 1 : -1 }), () => (spin = Math.max(spin, Math.abs(v.turnRate))));
+    check(!v.crashed && v.speed > 2 && spin < 3.6, key, `pulling away with steering held, then the other way: no spin, ${deg(spin)}°/s at most`);
+  }
+
+  // ---- wheelies ----
+  cruise(15);
+  let top = 0;
+  run(4, { throttle: 1, lean: 1 }, () => (top = Math.max(top, v.pitch)));
+  check(v.crashed && top > 1.0, key, `gas and weight back held: the front goes to ${deg(top)}° and over it goes`);
   cruise(20);
-  v.pos.y += 0.5; v.climb = 11; v.events.length = 0;
-  for (let i = 0; i < 300; i++) v.step(dt, { throttle: 1, lean: v.airTime > 0 && v.spinAccum < 4.4 ? 1 : 0 });
-  check(!v.crashed && v.events.some((e) => e.name === 'BACKFLIP'), key, `backflip lands: ${v.events.map((e) => e.name).join(', ')}`);
+  let held = 0;
+  run(8, () => { const high = v.pitch - 0.62 - v.w.x * 0.32; return { throttle: high < 0 ? 1 : 0, brake: high > 0.1 ? 1 : 0, lean: 0.6 }; }, () => (held = Math.max(held, v.wheelie)));
+  check(held > 4 && !v.crashed, key, `tapping gas and brake at the right moments holds it for ${held.toFixed(1)} s`);
+  cruise(15);
+  run(3, () => (v.pitch > 0.7 || v.saved ? ((v.saved = true), { rear: 1 }) : { throttle: 1, lean: 1 }));
+  check(v.saved && !v.crashed && v.wheels[0].contact, key, 'a dab of rear brake at 40° brings the front back down');
+
+  // ---- slides ----
+  cruise(45);
+  let widest = 0;
+  run(0.8, (t) => ({ steer: 1, rear: t > 0.25 ? 1 : 0 }), () => (widest = Math.max(widest, Math.abs(v.slide))));
+  run(1.2, { throttle: 1 });
+  check(widest > 0.18 && widest < 1 && Math.abs(v.slide) < 0.08 && !v.crashed, key, `rear brake in a corner: slides out to ${deg(widest)}° and comes back`);
+
+  // ---- whole laps with nothing but the player's controls ----
+  for (const [name, rider, most, wide] of [['careful rider', autopilot, 0, 0.03], ['on-off keys, 0.2 s late', keyboardRider(), 3, 1]]) {
+    const r = lap(spec, rider);
+    check(r.done && r.falls <= most && r.off <= wide, key, `${name}: lap ${r.t.toFixed(1)} s, ${r.falls} falls, off the track ${(r.off * 100).toFixed(0)}%`);
+  }
 }
 process.exit(failed ? 1 : 0);

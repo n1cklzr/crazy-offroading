@@ -130,11 +130,11 @@ function makeRider(body, head, color) {
   const seat = head.seat[2];
   return {
     rider, torso, skull, limbs, bones, shapes, hips: V(0, seat[1] + 0.1, seat[2] - 0.02),
-    pose: { stand: 0, bob: 0, bobSpeed: 0, push: 0, climb: 0, back: 0, lag: 0, leg: 0, look: 0, whip: 0 },
+    pose: { stand: 0, bob: 0, leg: 0, look: 0, down: 0 },
   };
 }
 
-const boot = V(), a_ = V(), b_ = V(), pole = V(), mid = V(), side = V(), front = V(), basis = new THREE.Matrix4();
+const boot = V(), ground = V(), a_ = V(), b_ = V(), pole = V(), mid = V(), side = V(), front = V(), basis = new THREE.Matrix4();
 function aim(mesh, from, to) {
   a_.subVectors(to, from).normalize();
   side.crossVectors(a_, front.copy(pole)).normalize();
@@ -302,6 +302,7 @@ export function makeVehicle(spec, { riderColor = 0xd9480f, detailed = true } = {
 
   const chain = makeChain(head, body, material);
   const shade = makeContact(spec.base);
+  shade.matrixAutoUpdate = false;
   root.add(shade);
   const person = makeRider(body, head, riderColor);
   person.bones.forEach((o, i) => { bones[i - RIDER_PARTS] = o; }); // the rider's entries come before the bike's
@@ -352,9 +353,18 @@ export function makeVehicle(spec, { riderColor = 0xd9480f, detailed = true } = {
     animate(v, near, dt) {
       const [f, r] = v.wheels, drop = v.spec.rest * 0.5;
       const angle = -v.steer;
+      // the dark patch lies on the ground, whatever the bike above it is doing
       shade.visible = f.contact || r.contact;
-      shade.position.y = (f.comp + r.comp) / 2 - drop - v.spec.wheelR + 0.02;
-      shade.rotation.x = -Math.atan2(f.comp - r.comp, v.spec.base);
+      if (shade.visible) {
+        const on = r.contact ? r : f, sign = r.contact ? 1 : -1;
+        if (f.contact && r.contact) d.subVectors(f.ground, r.ground).normalize();
+        else d.set(Math.sin(v.heading), 0, Math.cos(v.heading));
+        side.crossVectors(UP, d).normalize();
+        front.crossVectors(d, side);
+        from.copy(on.ground).addScaledVector(d, (sign * v.spec.base) / 2).addScaledVector(front, 0.02);
+        shade.matrix.makeBasis(side, front, d).setPosition(from);
+        shade.matrix.premultiply(basis.copy(root.matrixWorld.compose(root.position, root.quaternion, root.scale)).invert());
+      }
       steer.quaternion.setFromAxisAngle(axis, angle);
       low.position.copy(lowAt).addScaledVector(axis, (f.comp - drop) / axis.y);
       frontWheel.rotation.x = f.spin;
@@ -376,39 +386,32 @@ export function makeVehicle(spec, { riderColor = 0xd9480f, detailed = true } = {
       if (person.rider.parent === body && person.rider.visible) this.ride(v, dt);
     },
     /**
-     * The rider: a second weight on top of the bike, not a part of it. They stand up for speed and jumps, take landings
-     * in the legs, sit and hang a boot out in corners, and stay more upright than the bike they are leaning over.
+     * The rider is where the simulation has them: standing up, thrown about by bumps, hanging off the inside, sliding
+     * back for a wheelie. This only finds the pose that goes with it.
      */
     ride(v, dt) {
-      const { pose, torso, skull, limbs, hips } = person, step = Math.min(dt, 1 / 30);
-      const air = v.airTime > 0.1 || !!v.air, wheelie = v.wheelie > 0, pace = Math.abs(v.speed), fast = clamp(pace / v.spec.top, 0, 1);
-      // how hard the bike is pushing up (or falling away) under their feet
-      const push = dt > 0 ? clamp((v.vel.y - pose.climb) / dt, -90, 90) : 0;
-      pose.climb = v.vel.y;
-      pose.push += (push - pose.push) * toward(30, dt);
-      pose.bobSpeed += (-pose.push * 0.75 - pose.bob * 170 - pose.bobSpeed * 14) * step;
-      pose.bob = clamp(pose.bob + pose.bobSpeed * step, -0.17, 0.1);
-      const cornering = clamp((Math.abs(v.lean) - 0.3) * 4, 0, 1);
-      const stand = wheelie ? 0.1 : air ? 1 : clamp((pace - 5) / 5, 0, 1) * (1 - cornering) * 0.85;
+      const { pose, torso, skull, limbs, hips } = person, b = v.body, twist = v.twist;
+      const air = v.airTime > 0.1, wheelie = v.wheelie > 0, pace = Math.abs(v.speed), fast = clamp(pace / v.spec.top, 0, 1);
+      const cornering = clamp((Math.abs(v.lean) - 0.42) * 4, 0, 1);
+      const stand = wheelie ? 0.1 : air ? 1 : clamp((pace - 4) / 5, 0, 1) * (1 - cornering) * 0.85;
       pose.stand += (stand - pose.stand) * toward(air ? 9 : 4.5, dt);
-      const back = wheelie ? -0.15 : air ? -0.08 : -0.1 * (v.brake || 0) + 0.03 * fast;
-      pose.back += (back - pose.back) * toward(6, dt);
-      pose.whip += (v.whip - pose.whip) * toward(8, dt);
-      pose.lag += (v.lean - pose.lag) * toward(5.5, dt); // the bike drops in first, the body follows
+      pose.bob += (clamp(b.y - v.stand, -0.17, 0.1) - pose.bob) * toward(40, dt);
       pose.look += (clamp((v.turnRate || 0) * 0.55, -0.65, 0.65) - pose.look) * toward(7, dt);
+      pose.down += ((pace < 1.6 && v.grounded ? 1 : 0) - pose.down) * toward(6, dt); // a foot on the ground at a standstill
 
-      const legs = LEG[0] + LEG[1] - 0.015, foot = limbs[0].ankle, z = hips.z - pose.stand * 0.1 + pose.back;
+      const legs = LEG[0] + LEG[1] - 0.015, foot = limbs[0].ankle, z = hips.z - pose.stand * 0.1 + b.z;
       const tallest = foot.y + Math.sqrt(Math.max(0.01, legs * legs - (z - foot.z) ** 2 - 0.02));
-      torso.position.set(-v.lean * 0.13 + pose.whip * 0.06, clamp(hips.y + pose.stand * 0.2 + pose.bob, hips.y - 0.03, tallest), z);
+      torso.position.set(b.x, clamp(hips.y + pose.stand * 0.2 + pose.bob, hips.y - 0.03, tallest), z);
       // bend at the waist until the arms are comfortably bent
       const span = lerp(0.5, 0.41, fast * 0.7 + pose.stand * 0.3), gy = grip.y + steerAt.y - torso.position.y, gz = grip.z + steerAt.z - torso.position.z;
       const far = Math.hypot(gy, gz), along = (SHOULDER * SHOULDER - (span * span - 0.021) + far * far) / (2 * far), up = Math.sqrt(Math.max(0, SHOULDER * SHOULDER - along * along));
       const tilt = Math.atan2((along * gz - up * gy) / far, (along * gy + up * gz) / far);
-      const lean = v.lean * 0.42 + (v.lean - pose.lag) * 0.45;
-      torso.rotation.set(clamp(tilt, 0.1, 1.25), -v.steer * 0.3 - pose.look * 0.25, lean + pose.whip * 0.4);
-      skull.rotation.set(0.12 - clamp(tilt, 0.1, 1.25) * 0.9, -pose.look * 0.8, v.lean * 0.62 - lean + pose.whip * 0.1);
+      const bend = clamp(tilt + twist.x * 0.25, 0.1, 1.25);
+      const roll = twist.z * (air ? 0.45 : 1); // off the ground the hips and legs do most of it
+      torso.rotation.set(bend, twist.y * 0.5 - v.steer * 0.3 - pose.look * 0.25, roll);
+      skull.rotation.set(0.12 - bend * 0.9, -pose.look * 0.8 - twist.y * 0.5, clamp(-v.lean * 0.7 - roll, -0.6, 0.6));
       torso.updateMatrix();
-      pose.leg += ((air || wheelie || pace < 3 ? 0 : cornering) * Math.sign(v.lean) - pose.leg) * toward(7, dt); // inside boot comes off the peg
+      pose.leg += ((air || wheelie ? 0 : cornering) * Math.sign(v.lean) - pose.leg) * toward(7, dt); // inside boot comes off the peg
       for (const l of limbs) {
         hand.copy(grip);
         hand.x *= l.x;
@@ -424,6 +427,7 @@ export function makeVehicle(spec, { riderColor = 0xd9480f, detailed = true } = {
         boot.x += l.x * 0.17 * dab;
         boot.y += 0.06 * dab;
         boot.z += 0.42 * dab;
+        if (l.x > 0) boot.lerp(ground.set(0.3, Math.max(0.12 - v.spec.wheelR, torso.position.y - 0.79), 0.06), pose.down);
         l.boot.position.copy(boot);
         l.boot.rotation.x = -0.25 * dab;
         reach(l.leg, LEG, from, boot);
@@ -437,10 +441,6 @@ const X = V(1, 0, 0);
 export function syncModel(model, v, near = true, dt = 1 / 60) {
   model.root.position.copy(v.pos);
   model.root.quaternion.copy(v.quat);
-  // bank about the contact patch and add the whip
-  const lean = model.lean, drop = v.spec.wheelR;
-  lean.rotation.set(0, -v.whip * 0.85, -v.lean - v.whip * 0.55);
-  lean.position.set(Math.sin(v.lean) * drop, (Math.cos(v.lean) - 1) * drop, 0);
   model.animate(v, near, dt);
   model.pose();
 }

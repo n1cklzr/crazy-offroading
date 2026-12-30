@@ -18,7 +18,8 @@ export const ICONS = {
   gas: { fill: 'M2 11.5H16.5V19H2ZM17.6 9.6H20V20.9H17.6Z', cut: 'M5 11.5V19M8 11.5V19M11 11.5V19M14 11.5V19', line: 'M5 7.6C7.6 3.4 13 3 16.4 6.2', width: 2.4, tip: 'M19 9L13.6 7.8L18 3.6Z' },
   // disc and caliper
   brake: { fill: `${wheel(11, 12.5, 9)}${wheel(11, 12.5, 3)}`, cut: 'M11 6.2V6.3M16.4 9.4V9.5M16.4 15.6V15.7M11 18.7V18.8M5.6 15.6V15.7M5.6 9.4V9.5', tip: 'M17 3.4L23 7.4V15L18.6 13Z' },
-  boost: { fill: 'M14.6 1L4 13.6H10.4L8.6 23L20 9.6H13.2Z' },
+  // a locked rear wheel and the marks it leaves
+  slide: { fill: `${wheel(15.4, 9.6, 8)}${wheel(15.4, 9.6, 3)}`, line: 'M1.8 13.4H5.2M1.8 17.6H8M3 21.8H15', width: 2.5 },
   back: { fill: '', line: bike + frame, width: 2.1, turn: -34 },
   fwd: { fill: '', line: bike + frame, width: 2.1, turn: 30 },
   pause: { fill: 'M5 3.5H10V20.5H5ZM14 3.5H19V20.5H14Z' },

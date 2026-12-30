@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
   <title>Off-Road Beasts</title>
-  <meta name="claude:search" content="Off-Road Beasts is a playable 3D mud racing game. Ride the Sur-Ron Light Bee X, Hyper Bee X or Ultra Bee HP X against five AI riders over jumps and mud pits, with wheelies, whips and flips.">
+  <meta name="claude:search" content="Off-Road Beasts is a playable 3D mud racing game. Ride the Sur-Ron Light Bee X, Hyper Bee X or Ultra Bee HP X against five AI riders over jumps and mud pits, with wheelies, slides, whips and physics you can feel.">
   <link rel="icon" type="image/png" sizes="48x48" href="./favicon-48.png">
   <link rel="icon" type="image/png" sizes="192x192" href="./icon-192.png">
   <link rel="apple-touch-icon" href="./apple-touch-icon.png">
@@ -41,7 +41,7 @@
       <div id="live"></div>
       <div id="feed"></div>
       <div id="count"></div>
-      <div id="speedo"><span id="speed">0</span><small>KM/H · BOOST</small><div class="bar"><i id="boost"></i></div></div>
+      <div id="speedo"><span id="speed">0</span><small>KM/H</small></div>
     </div>
 
     <div id="touch">
@@ -53,7 +53,7 @@
       <button data-touch="fwd" class="dirt round" data-icon="fwd">Dip</button>
       <button data-touch="gas" class="dirt round" data-icon="gas">Gas</button>
       <button data-touch="brake" class="dirt round" data-icon="brake">Brake</button>
-      <button data-touch="boost" class="dirt round" data-icon="boost">Boost</button>
+      <button data-touch="rear" class="dirt round" data-icon="slide">Slide</button>
     </div>
 
     <main id="menu">
@@ -83,23 +83,23 @@
       <div class="panel">
         <div class="panel-head"><h2>Controls</h2><button id="controls-back" class="dirt small">Done</button></div>
         <dl class="help keys">
-          <dt>W S</dt><dd>Gas, brake and reverse</dd>
-          <dt>A D</dt><dd>Steer. Brake or boost while turning to slide the back out</dd>
-          <dt>In the air</dt><dd>Steer to whip, and let go before you land</dd>
-          <dt>Shift</dt><dd>Lean back: wheelie with gas, backflip in the air</dd>
-          <dt>E</dt><dd>Lean forward</dd>
-          <dt>Space</dt><dd>Boost</dd>
+          <dt>W S</dt><dd>Gas and brakes. Hold S when stopped to roll back</dd>
+          <dt>A D</dt><dd>Lean into a turn</dd>
+          <dt>Space</dt><dd>Rear brake: slides the back out, and saves a wheelie</dd>
+          <dt>Shift or ↓</dt><dd>Weight back. With gas it wheelies, and loops if you hold on</dd>
+          <dt>E or ↑</dt><dd>Weight forward</dd>
+          <dt>In the air</dt><dd>Gas lifts the nose, brakes drop it. Steer to whip</dd>
           <dt>R</dt><dd>Back to the track</dd>
           <dt>C</dt><dd>Change camera</dd>
           <dt>M</dt><dd>Mute</dd>
           <dt>P or Esc</dt><dd>Pause</dd>
         </dl>
         <dl class="help fingers">
-          <dt>Arrows</dt><dd>Slide your thumb: further out turns harder. In the air: whip</dd>
-          <dt>Gas, Brake</dt><dd>Ride. Brake while turning to slide. Hold it when stopped to reverse</dd>
-          <dt>Lift</dt><dd>Wheelie with gas, backflip in the air</dd>
-          <dt>Dip</dt><dd>Bring the nose down</dd>
-          <dt>Boost</dt><dd>Extra speed until the bar runs out</dd>
+          <dt>Arrows</dt><dd>Slide your thumb: further out leans harder. In the air: whip</dd>
+          <dt>Gas, Brake</dt><dd>In the air, gas lifts the nose and the brake drops it</dd>
+          <dt>Slide</dt><dd>Rear brake: slides the back out, and saves a wheelie</dd>
+          <dt>Lift</dt><dd>Weight back. With gas it wheelies, and loops if you hold on</dd>
+          <dt>Dip</dt><dd>Weight forward</dd>
         </dl>
       </div>
     </div>

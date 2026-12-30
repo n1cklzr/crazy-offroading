@@ -69,8 +69,7 @@ export function createAudio() {
       if (!ctx || !engine) return;
       const t = ctx.currentTime, p = engine.p;
       const speed = Math.abs(v.speed) / v.spec.top;
-      let rpm = speed;
-      if (!v.grounded && throttle) rpm = 1;
+      const rpm = Math.min(1.1, (Math.abs(v.wheels[1].rate) * v.spec.wheelR) / v.spec.top); // the motor turns with the back wheel
       engine.rpm += (rpm - engine.rpm) * Math.min(1, dt * 10);
       const f = p.idle + (p.max - p.idle) * engine.rpm;
       for (const { o, mult } of engine.oscs) o.frequency.setTargetAtTime(f * mult, t, 0.02);

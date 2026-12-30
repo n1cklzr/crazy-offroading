@@ -1,7 +1,8 @@
 import * as THREE from 'three';
 import { createWorld, TRACK_WIDTH } from './world.js';
 import { VEHICLES } from './specs.js';
-import { Vehicle, guideTo } from './vehicle.js';
+import { Vehicle } from './vehicle.js';
+import { throwRider } from './thrown.js';
 import { makeVehicle, syncModel } from './models.js';
 import { buildSky, buildTerrain, buildProps, buildWater } from './scenery.js';
 import { createEffects } from './effects.js';
@@ -102,7 +103,7 @@ function applySettings(key) {
   camera.far = Math.max(600, opt.distance * 1.6);
   sky.scale.setScalar(camera.far * 0.9);
   setHaze(2.6 / opt.distance);
-  if (key && key in opt && !['volume', 'fps', 'guide', 'splatter', 'shake'].includes(key)) { ease = { scale: 1 }; easeLevel = noGain = lastFps = 0; recent = []; keepEase(); }
+  if (key && key in opt && !['volume', 'fps', 'help', 'splatter', 'shake'].includes(key)) { ease = { scale: 1 }; easeLevel = noGain = lastFps = 0; recent = []; keepEase(); }
   const now = { ...opt, ...ease };
   water.setReflections(now.water);
   if (!key || ['preset', 'aa', 'blur', 'bloom', 'ao', 'rays', 'shadows', 'autoRes'].includes(key)) post.build(now);
@@ -117,18 +118,19 @@ const state = {
   mode: 'menu', key: 'light', time: 0, countdown: 0, score: 0, total: 0, s: 0, camMode: 0,
   crashTimer: 0, offTimer: 0, place: 1, lastBeep: 4, bestLap: 0, lapStart: 0, lap: 1, shake: 0, side: 0,
 };
-let player, model, rivals = [], ragdoll = null;
+let player, model, rivals = [];
+const thrown = new Map(); // model → its rider, while they are off the bike
 const models = {}; // built the first time each bike is picked
 
 function choose(key) {
   const spec = VEHICLES[key];
-  restoreRider();
+  remountAll();
   if (model) scene.remove(model.root);
   state.key = key;
   model = models[key] ??= makeVehicle(spec);
   scene.add(model.root);
   player = new Vehicle(spec, world);
-  for (const r of rivals) r.spec.top = spec.top;
+  for (const r of rivals) r.matchTo(spec);
   gridUp();
   showRivals(state.mode !== 'menu');
   model.rider.visible = state.mode !== 'menu';
@@ -154,16 +156,17 @@ function shadowReach(metres) {
 function gridUp() {
   shadowReach(state.mode === 'menu' ? 5 : 34);
 
-  restoreRider();
+  remountAll();
   player.reset(world.wrap(-13), 0);
   state.s = world.wrap(-13);
   state.total = -13;
   for (const r of rivals) r.reset();
   // settle onto the suspension before anyone sees it
-  for (let i = 0; i < 240; i++) player.step(STEP, { throttle: 0, brake: 1, steer: 0, lean: 0, parked: true });
-  player.halt();
+  for (let i = 0; i < 150; i++) {
+    player.step(STEP, PARKED);
+    for (const r of rivals) r.step(STEP, false, 0);
+  }
   player.events.length = 0;
-  player.airTime = 0;
   model.dirty(0);
   syncModel(model, player);
 }
@@ -220,24 +223,13 @@ function callout(text, points, bad) {
   setTimeout(() => el.remove(), 2200);
 }
 
-// rider thrown from the bike
-const tumble = new THREE.Vector3();
-function throwRider() {
-  if (!model.rider) return;
-  scene.attach(model.rider);
-  ragdoll = { vel: player.vel.clone().multiplyScalar(0.7).add(tumble.set((Math.random() - 0.5) * 4, 5, (Math.random() - 0.5) * 4)) };
-}
-function restoreRider() {
-  if (!ragdoll || !model?.rider) return;
-  model.body.add(model.rider);
-  model.rider.position.set(0, 0, 0);
-  model.rider.rotation.set(0, 0, 0);
-  ragdoll = null;
-}
+const comeOff = (m, v) => { if (!thrown.has(m)) thrown.set(m, throwRider(scene, m, v)); };
+const remount = (m) => { thrown.get(m)?.end(); thrown.delete(m); };
+const remountAll = () => { for (const m of [...thrown.keys()]) remount(m); };
 
 function recover() {
   if (state.mode !== 'race') return;
-  restoreRider();
+  remount(model);
   player.reset(state.s, 0);
   state.crashTimer = state.offTimer = 0;
   syncModel(model, player);
@@ -290,19 +282,22 @@ function collide() {
     if (d > radius * 2 || d < 0.01 || Math.abs(player.pos.y - r.pos.y) > 1.8) continue;
     const push = radius * 2 - d, nx = dx / d, nz = dz / d;
     player.shove(nx * push * 0.5, nz * push * 0.5);
-    r.lateral = clamp(r.lateral - (nx * -world.pointAt(r.s).tan.z + nz * world.pointAt(r.s).tan.x) * push, -TRACK_WIDTH / 2, TRACK_WIDTH / 2);
-    r.speed *= 0.985;
+    r.v.shove(-nx * push * 0.5, -nz * push * 0.5);
   }
 }
 
-let controls = { throttle: 0, brake: 0, steer: 0, lean: 0, boost: false };
+const PARKED = { throttle: 0, brake: 0, steer: 0, lean: 0, parked: true };
+const ROLL_OUT = { ...PARKED, brake: 0.6, parked: false };
+let controls = PARKED;
 function simulate(dt) {
   const racing = state.mode === 'race';
-  controls.guide = guideTo(player, world, state.s, opt.guide);
-  const locked = !racing || player.crashed;
-  player.step(dt, locked ? { throttle: 0, brake: 1, steer: 0, lean: 0, parked: true } : controls);
-  if (state.mode === 'countdown' || state.mode === 'menu') player.halt();
-  if (!racing && state.mode !== 'finished') return;
+  controls.help = opt.help;
+  // on the start line and in the menu both brakes are on, and nothing the player presses reaches the bike
+  player.step(dt, racing ? controls : state.mode === 'finished' ? ROLL_OUT : PARKED);
+  if (!racing && state.mode !== 'finished') {
+    if (state.mode === 'countdown') for (const r of rivals) r.step(dt, false, 0);
+    return;
+  }
 
   state.time += dt;
   for (const r of rivals) {
@@ -341,7 +336,7 @@ function handleEvents() {
   for (const e of player.events) {
     if (e.crash) {
       callout('WIPEOUT', 0, true);
-      throwRider();
+      comeOff(model, player);
       audio.thud(2);
       effects.burst(player.pos.x, world.heightAt(player.pos.x, player.pos.z), player.pos.z, 2.5, true);
       state.shake = 1;
@@ -375,7 +370,7 @@ function finish() {
 // ---------- camera ----------
 const camPos = new THREE.Vector3(), camLook = new THREE.Vector3(), want = new THREE.Vector3();
 const heading = new THREE.Vector3(0, 0, 1), dir = new THREE.Vector3();
-let camRise = 0, camGrip = 13, camTip = 0, camTilt = 0, dip = 0, dipSpeed = 0;
+let fallen = 0, camRise = 0, camGrip = 13, camTip = 0, camTilt = 0, dip = 0, dipSpeed = 0;
 function updateCamera(dt, snap) {
   const spec = player.spec;
   if (state.mode === 'menu') {
@@ -391,8 +386,9 @@ function updateCamera(dt, snap) {
     dir.set(Math.sin(facing), 0, Math.cos(facing));
     if (!player.crashed) heading.lerp(dir, snap ? 1 : 1 - Math.exp(-dt * 5.5)).normalize();
     const cine = state.camMode === 2, pace = clamp(Math.abs(player.speed) / spec.top, 0, 1.3);
-    const dist = [2.5, 4.2, 6][state.camMode] + spec.base * 0.35 + pace * 0.4;
-    const height = [1.45, 2, 0.9][state.camMode];
+    fallen = snap ? 0 : lerp(fallen, player.crashed ? 1 : 0, 1 - Math.exp(-dt * 2.5)); // steps back to show where everybody ended up
+    const dist = [2.5, 4.2, 6][state.camMode] + spec.base * 0.35 + pace * 0.4 + fallen * 3.2;
+    const height = [1.45, 2, 0.9][state.camMode] + fallen * 0.9;
     // On the ground the view keeps up with the bike. In the air it hangs back, so the bike is seen to leave the ground.
     camGrip = snap ? 13 : lerp(camGrip, player.grounded ? 13 : 2.6, 1 - Math.exp(-dt * (player.grounded ? 3 : 12)));
     camRise = snap ? player.pos.y : lerp(camRise, player.pos.y, 1 - Math.exp(-dt * camGrip));
@@ -420,13 +416,13 @@ function updateCamera(dt, snap) {
   camera.lookAt(camLook);
   if (state.mode !== 'menu') camera.rotateZ((camTilt = lerp(camTilt, state.camMode === 2 ? 0 : player.lean * 0.15, 1 - Math.exp(-dt * 5))));
   const fast = clamp(Math.abs(player.speed) / spec.top, 0, 1.3);
-  camera.fov = lerp(camera.fov, state.mode === 'menu' ? 42 : 60 + fast * 13 + (player.boosting ? 5 : 0), snap ? 1 : 1 - Math.exp(-dt * 4));
+  camera.fov = lerp(camera.fov, state.mode === 'menu' ? 42 : 60 + fast * 13, snap ? 1 : 1 - Math.exp(-dt * 4));
   // the menu keeps the bike clear of the buttons
   if (state.mode === 'menu') camera.setViewOffset(stage.clientWidth, stage.clientHeight, -stage.clientWidth * 0.16, stage.clientHeight * 0.1, stage.clientWidth, stage.clientHeight);
   else camera.clearViewOffset();
   camera.updateProjectionMatrix();
   effects.setFov(camera.fov);
-  rush = state.mode === 'race' ? fast * fast + (controls.boost ? 0.4 : 0) : 0;
+  rush = state.mode === 'race' ? fast * fast : 0;
 }
 let rush = 0;
 function snapCamera() {
@@ -453,7 +449,6 @@ function drawMap() {
 let hudTimer = 0;
 function updateHud(dt) {
   $('speed').textContent = Math.round(Math.abs(player.speed) * 3.6);
-  $('boost').style.transform = `scaleX(${player.boost})`;
   const wheelie = player.wheelie > 0.4 ? `WHEELIE ${player.wheelie.toFixed(1)}s` : player.airTime > 0.6 && !player.crashed ? `AIR ${player.airTime.toFixed(1)}s` : '';
   $('live').textContent = wheelie;
   const count = $('count');
@@ -499,16 +494,22 @@ function frame(now) {
     const fine = opt.distance >= 480, sunlit = opt.shadows > 0;
     model.detail(fine || state.mode === 'menu', sunlit);
     syncModel(model, player, true, dt);
+    for (const [m, rider] of thrown) { rider.update(dt, world); m.pose(); }
     for (const r of rivals) {
       if (!r.model.root.visible) continue;
       const gap = r.pos.distanceTo(camPos);
       r.model.detail(gap < (fine ? 16 : 8), sunlit && gap < 38, state.mode === 'countdown' || gap > 2.2); // never fills the screen
-      syncModel(r.model, r, gap > 2.2 && gap < (fine ? 12 : 6), dt);
+      for (const e of r.v.events) {
+        if (e.crash) comeOff(r.model, r.v);
+        else if (e.name === 'LAND' && e.impact > 0.5) effects.burst(r.pos.x, world.heightAt(r.pos.x, r.pos.z), r.pos.z, 0.6, false);
+      }
+      r.v.events.length = 0;
+      if (!r.v.crashed) remount(r.model);
+      syncModel(r.model, r.v, gap > 2.2 && gap < (fine ? 12 : 6), dt);
       if (state.mode === 'race' || state.mode === 'finished') {
-        effects.fromVehicle(r, dt, false, 0.45 * opt.particles);
-        if (r.pos.distanceToSquared(camPos) < 3600) paintRuts(r, 1 + rivals.indexOf(r));
-        r.model.dirty(dt * r.wheels[0].mud * 0.05);
-        if (r.landed) { effects.burst(r.pos.x, world.heightAt(r.pos.x, r.pos.z), r.pos.z, 0.6, false); r.landed = false; }
+        effects.fromVehicle(r.v, dt, false, 0.45 * opt.particles);
+        if (r.pos.distanceToSquared(camPos) < 3600) paintRuts(r.v, 1 + rivals.indexOf(r));
+        r.model.dirty(dt * r.v.wheels[0].mud * 0.05);
       }
     }
     if (state.mode === 'race') {
@@ -516,17 +517,6 @@ function frame(now) {
       paintRuts(player, 0);
       if (player.grounded) model.dirty(dt * Math.abs(player.speed) * 0.0015 * (0.3 + world.mudAt(player.pos.x, player.pos.z) * 4));
     } else if (state.mode === 'countdown' && controls.throttle) effects.fromVehicle(player, dt, false, 0.6 * opt.particles);
-
-    if (ragdoll) {
-      const r = model.rider.position;
-      ragdoll.vel.y -= 14 * dt;
-      r.addScaledVector(ragdoll.vel, dt);
-      const gy = world.heightAt(r.x, r.z) + 0.15;
-      if (r.y < gy) { r.y = gy; ragdoll.vel.multiplyScalar(0.8); ragdoll.vel.y = Math.abs(ragdoll.vel.y) * 0.2; }
-      const spin = Math.min(1, ragdoll.vel.length() / 8);
-      model.rider.rotateX(dt * 9 * spin);
-      model.rider.rotateZ(dt * 4 * spin);
-    }
 
     effects.update(dt, world.heightAt);
     terrain.update(dt);

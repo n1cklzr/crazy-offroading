@@ -69,8 +69,6 @@ select { font: inherit; color: var(--ink); background: #2a201a; border: 1px soli
 #map { position: absolute; top: 12px; right: 12px; width: 150px; height: 150px; opacity: .9; }
 #speedo { position: absolute; right: 28px; bottom: 20px; text-align: right; width: 190px; }
 #speed { font: 400 76px/1 var(--head); }
-.bar { height: 6px; background: rgba(0,0,0,.5); margin-top: 6px; }
-#boost { display: block; height: 100%; background: var(--hot); transform-origin: right; }
 #count { position: absolute; inset: 0; display: grid; place-items: center; font: 150px var(--head); }
 #live { position: absolute; left: 0; right: 0; top: 17%; text-align: center; font: 34px var(--head); color: #ffc48a; }
 #feed { position: absolute; left: 24px; top: 34%; display: grid; gap: 4px; }
@@ -99,10 +97,9 @@ select { font: inherit; color: var(--ink); background: #2a201a; border: 1px soli
 [data-touch="fwd"] { --d: 72px; left: 122px; bottom: 146px; }
 [data-touch="gas"] { --d: 116px; right: 20px; bottom: 20px; }
 [data-touch="brake"] { --d: 92px; right: 152px; bottom: 20px; }
-[data-touch="boost"] { --d: 80px; right: 36px; bottom: 150px; }
+[data-touch="rear"] { --d: 80px; right: 36px; bottom: 150px; }
 .touch #speedo { right: auto; left: 24px; top: 62px; bottom: auto; text-align: left; width: 118px; }
 .touch #speed { font-size: 40px; }
-.touch #boost { transform-origin: left; }
 .touch #feed { left: 0; right: 0; justify-items: center; }
 
 /* phones */
