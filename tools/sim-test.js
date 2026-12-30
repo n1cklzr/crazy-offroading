@@ -96,6 +96,28 @@ for (const [key, spec] of Object.entries(VEHICLES)) {
     check(t > 1 && bend < 0.12 && rate < 2.2 && Math.abs(near(v.heading - from)) < 0.7, key, `${t.toFixed(1)} s in the air, ${name}: ${(bend * 100).toFixed(0)} cm off a thrown stone's path, turned ${deg(near(v.heading - from))}°, never faster than ${deg(rate)}°/s`);
   }
   {
+    // off the first jump at 60 km/h with the steering held from a third of a second before the lip: the most sideways it gets
+    const world = createWorld(), from = 0.055 * world.length;
+    const jump = (press) => {
+      const b = new Vehicle(spec, world);
+      b.reset(from);
+      for (let i = 0; i < 60; i++) b.step(dt, { parked: true });
+      b.vel.addScaledVector(world.pointAt(from).tan, 60 / 3.6);
+      for (const w of b.wheels) w.rate = 60 / 3.6 / spec.wheelR;
+      let lip = 0, rate = 0, way = b.heading, start = 0, most = 0;
+      for (let i = 1; i < 360 && !b.crashed; i++) {
+        b.step(dt, { throttle: 1, steer: i / 120 > press && !(lip && b.grounded) ? 1 : 0 });
+        const turn = Math.abs(near(b.heading - way)) / dt;
+        way = b.heading;
+        if (!lip && b.airTime > 0.05) { lip = i / 120; start = way; }
+        if (lip && !b.grounded && i / 120 < lip + 1) { rate = Math.max(rate, turn); most = Math.max(most, Math.abs(near(way - start))); }
+      }
+      return { lip, rate, most, down: b.crashed };
+    };
+    const r = jump(jump(9).lip - 0.35);
+    check(!r.down && r.rate < 0.8 && r.most > 0.1 && r.most < 0.6, key, `thrown sideways off a real jump: whips ${deg(r.most)}°, never faster than ${deg(r.rate)}°/s, and lands it`);
+  }
+  {
     // with the help off nothing outside the bike may change its spin
     cruise(50);
     v.centre.y += 3; v.pos.y += 3; v.vel.y = 6;

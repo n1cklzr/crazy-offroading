@@ -237,7 +237,7 @@ export class Vehicle {
     if (this.crashed || e[5] < 0.62) this.scrape(e, dt);
     if (this.foot) { torque.x += this.foot * this.leftFlat.z * -1; torque.z += this.foot * this.leftFlat.x; }
     if (this.calm) torque.y -= this.calm;
-    if (this.even) torque.addScaledVector(left, -this.even);
+    if (this.even) torque.addScaledVector(this.leftFlat, -this.even); // about a level axis: leaned over, the nose must drop without swinging round
     // air
     const pace = this.vel.length();
     force.addScaledVector(this.vel, -0.4 * pace);
@@ -401,9 +401,12 @@ export class Vehicle {
       if (!meant && this.landing) this.even = help * clamp((clamp(nearest(this.landing.pitch + 0.04 - nose) / Math.max(0.3, left0), -1.3, 1.3) - noseUp) * 130, -240, 240);
       const left = left0, back = this.bar && left > 0.5 ? 0 : 1, over = clamp(Math.abs(leanNow) - 0.5, 0, 0.6) * Math.sign(leanNow);
       const rollTo = back ? clamp(-leanNow * 2.2, -1.4, 1.4) : over ? -over * 4 : clamp(roll, -1.2, 1.2) * fade(0.5, 0.2, leanNow * Math.sign(roll));
-      const turnTo = back ? clamp(-this.slide * 1.8, -0.9, 0.9) : clamp(yaw, -1, 1) * fade(0.55, 0.25, this.slide * Math.sign(yaw));
+      // how fast the nose swings round: leaned over, that is not the same as how fast the bike spins
+      const w = v1.copy(this.w).applyQuaternion(this.quat), fl = Math.max(0.2, e[8] * e[8] + e[10] * e[10]);
+      const swing = lerp(yaw, -(e[10] * (w.y * e[10] - w.z * e[9]) - e[8] * (w.x * e[9] - w.y * e[8])) / fl, clamp(fl * 1.6 - 0.4, 0, 1));
+      const turnTo = back ? clamp(-this.slide * 1.8, -0.9, 0.9) : clamp(swing, -0.6, 0.6) * fade(0.55, 0.25, this.slide * Math.sign(swing)); // a whip grows through the jump, it does not snap
       this.foot = help * clamp((rollTo - roll) * 150, -330, 330);
-      this.calm = help * clamp((turnTo - yaw) * 130, -260, 260);
+      this.calm = help * clamp((turnTo - swing) * 600, -700, 700);
     }
     const accel = this.surge = ease(this.surge, on ? (rear.fx + front.fx) / M : 0, 5, dt) * fade(0.3, 2, Math.abs(pace)), still = help * (sit ? 0 : 1);
     let fore = clamp(accel * 0.03, -0.14, 0.18) * help, bend = 0, throwSide = 0, throwTurn = 0;
@@ -421,8 +424,8 @@ export class Vehicle {
       const pull = sit ? sit : clamp(off * 1.6, -1, 1) * still;
       fore = -0.28 * pull;
       bend = 0.75 * pull; // chest goes down and back, nose comes up
-      throwTurn = this.bar;
-      throwSide = clamp(this.bar * -0.16 + (leanNow * 0.25 + roll * 0.12) * (this.bar ? 0 : help), -0.2, 0.2);
+      throwTurn = this.bar * lerp(1, 0.7 * fade(0, 0.7, this.airTime), help);
+      throwSide = clamp(this.bar * -0.16 * lerp(1, fade(0, 0.5, this.airTime), help) + (leanNow * 0.25 + roll * 0.12) * (this.bar ? 0 : help), -0.2, 0.2);
     }
     (this.shift ??= new THREE.Vector3()).set(-throwSide, 0, fore);
     // the torso turns one way, so the bike turns the other
@@ -527,7 +530,9 @@ export class Vehicle {
     const [front, rear] = this.wheels, before = this.pitch;
     this.speed = this.vel.x * -lz + this.vel.z * lx;
     this.climb = this.vel.y;
+    // where the nose points; standing on end it has no direction, so there the axles tell
     this.heading = Math.atan2(-lz, lx);
+    this.heading += nearest(Math.atan2(e[8], e[10]) - this.heading) * clamp((e[8] * e[8] + e[10] * e[10] - 0.25) / 0.35, 0, 1);
     const ground = Math.hypot(this.vel.x, this.vel.z);
     if (ground > 1.5 && this.speed > 0) this.course = Math.atan2(this.vel.x, this.vel.z);
     else if (!this.crashed) this.course += nearest(this.heading - this.course) * Math.min(1, dt * 6);
