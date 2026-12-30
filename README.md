@@ -8,7 +8,7 @@ Cinematic mud racing in the browser: race the Sur-Ron Light Bee X, Hyper Bee X a
 npm install
 npm run dev      # play with live reload
 npm run build    # writes the finished, self-contained index.html to the top folder
-npm test         # headless riding check: laps, landings, shake, steering response, slides, wheelies and flips
+npm test         # headless riding check: laps, landings, how calm the steering is, slides, wheelies and flips
 ```
 
 ## Hosting
@@ -38,12 +38,12 @@ Gamepads and touch screens work too.
 | --- | --- |
 | `src/renderer.js` | WebGPU renderer (WebGL 2 fallback), ambient occlusion, light shafts, bloom, ACES tone mapping |
 | `src/settings.js` | Quality presets and the settings screen |
-| `src/world.js` | Track layout, jumps, mud pits, deformable ground |
+| `src/world.js` | Track layout, bends, banks, jumps, mud pits, deformable ground |
 | `src/specs.js` | The bikes and their tuning |
-| `src/vehicle.js` | How the bikes ride: suspension, lean and cornering, slides, wheelies, air control, tricks, wipeouts |
+| `src/vehicle.js` | How the bikes ride: suspension, lean and cornering, steering help, slides, wheelies, air control, tricks, wipeouts |
 | `src/rivals.js` | AI racers |
 | `src/bikes.js` | Unpacks the bike models; the shared mud-covered material |
-| `src/models.js` | Bike rig (wheels, chain, fork, swingarm, shock, levers) and the rider |
+| `src/models.js` | Bike rig (wheels, chain, fork, swingarm, shock, levers) and the rider's body; draws each as one shape |
 | `src/dirt.js`, `src/icons.js` | The dirt buttons and the icons pressed into them |
 | `src/textures.js` | Generated ground maps: normals, roughness, occlusion, caustics |
 | `src/scenery.js` | Sky, fog, lights, terrain, water, trees, props |

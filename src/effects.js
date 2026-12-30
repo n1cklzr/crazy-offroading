@@ -86,10 +86,11 @@ function createParticles(scene, { max, soft, gravity, opacity }) {
 }
 
 export function createEffects(scene, lensCanvas) {
-  const clods = createParticles(scene, { max: 6000, soft: false, gravity: 14, opacity: 1 });
-  const haze = createParticles(scene, { max: 1200, soft: true, gravity: -0.6, opacity: 0.34 });
+  const clods = createParticles(scene, { max: 3200, soft: false, gravity: 14, opacity: 1 });
+  const haze = createParticles(scene, { max: 700, soft: true, gravity: -0.6, opacity: 0.34 });
   const lens = lensCanvas.getContext('2d');
   const drops = [];
+  let clean = false; // nothing on the lens, so nothing to draw
   const mudColors = [new THREE.Color(0x2b1a0b), new THREE.Color(0x3d2712), new THREE.Color(0x1d1107), new THREE.Color(0x4a3018)];
   const dust = new THREE.Color(0x8a6a4a);
   const R = Math.random;
@@ -153,6 +154,8 @@ export function createEffects(scene, lensCanvas) {
     update(dt, heightAt) {
       clods.update(dt, heightAt);
       haze.update(dt, heightAt);
+      if (!drops.length && clean) return;
+      clean = !drops.length;
       const w = lensCanvas.width, h = lensCanvas.height;
       lens.clearRect(0, 0, w, h);
       for (let i = drops.length - 1; i >= 0; i--) {

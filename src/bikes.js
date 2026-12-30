@@ -1,6 +1,7 @@
 // The three Sur-Rons, exported from assets/blender by export_game.py and packed into the page.
 import * as THREE from 'three';
-import { attribute, dot, float, max, mix, mx_noise_float, normalWorld, positionLocal, positionViewDirection, normalView, pow, smoothstep, uniform, vec3 } from 'three/tsl';
+import { Fn, attribute, dot, float, int, mat3, max, mix, mx_noise_float, normalGeometry, normalLocal, normalWorld, positionGeometry, positionViewDirection, normalView, pow, smoothstep, uniform, uniformArray, vec3, vec4 } from 'three/tsl';
+import { MeshoptSimplifier } from 'meshoptimizer/simplifier';
 import { SUN_DIR } from './scenery.js';
 import light from '../assets/bikes/light_bee_x.bin?inline';
 import lightLow from '../assets/bikes/light_bee_x_low.bin?inline';
@@ -36,6 +37,7 @@ async function unpack(url) {
 }
 
 export async function loadBikes() {
+  await MeshoptSimplifier.ready.catch(() => {}); // without it every copy is simply as detailed as the first
   await Promise.all(Object.entries(FILES).map(async ([key, pair]) => { BIKES[key] = await Promise.all(pair.map(unpack)); }));
 }
 
@@ -52,12 +54,52 @@ export function paintGeometry(g, at) {
   g.setAttribute('surface', new THREE.BufferAttribute(surface, 4, true));
 }
 
-/** One material for a whole bike or rider. `dirt` (0 to 1) grows mud over it in patches. */
-export function createSkin() {
-  const dirt = uniform(0);
+/** Joins `list` ({ geometry, part }) into one shape per entry of `shares`, each with that share of the triangles. */
+export function assemble(list, shares) {
+  const total = list.reduce((n, l) => n + l.geometry.attributes.position.count, 0);
+  const joined = { position: new Float32Array(total * 3), normal: new Float32Array(total * 3), tint: new Uint8Array(total * 4), surface: new Uint8Array(total * 4) };
+  const lists = shares.map(() => []);
+  let at = 0;
+  for (const { geometry, part } of list) {
+    const a = geometry.attributes, n = a.position.count, index = Uint32Array.from(geometry.index.array);
+    for (const [name, size] of [['position', 3], ['normal', 3], ['tint', 4], ['surface', 4]]) joined[name].set(a[name].array, at * size);
+    for (let i = 0; i < n; i++) joined.surface[(at + i) * 4 + 3] = part; // which entry of the table moves it
+    shares.forEach((share, k) => {
+      let list = index;
+      const want = Math.max(24, Math.floor((index.length * share) / 3)) * 3;
+      if (share < 1 && MeshoptSimplifier.supported && index.length > want) [list] = MeshoptSimplifier.simplify(index, a.position.array, 3, want, 0.2);
+      for (const i of list) lists[k].push(i + at);
+    });
+    at += n;
+  }
+  const attributes = {
+    position: new THREE.BufferAttribute(joined.position, 3), normal: new THREE.BufferAttribute(joined.normal, 3),
+    tint: new THREE.BufferAttribute(joined.tint, 4, true), surface: new THREE.BufferAttribute(joined.surface, 4, true),
+  };
+  return lists.map((index) => {
+    const g = new THREE.BufferGeometry();
+    for (const [name, a] of Object.entries(attributes)) g.setAttribute(name, a);
+    g.setIndex(new THREE.BufferAttribute(total > 65535 ? Uint32Array.from(index) : Uint16Array.from(index), 1));
+    return g;
+  });
+}
+
+/**
+ * The look of a bike and its rider. `dirt` (0 to 1) grows mud over them in patches. With `matrices` the parts of an
+ * assembled shape are each moved by their own entry, so a whole bike is a single draw.
+ */
+export function createSkin(matrices, dirt = uniform(0)) {
   const material = new THREE.MeshStandardNodeMaterial();
+  if (matrices) {
+    const table = uniformArray(matrices, 'mat4');
+    material.positionNode = Fn(() => {
+      const move = table.element(int(attribute('surface', 'vec4').w.mul(255).add(0.5))).toVar();
+      normalLocal.assign(mat3(move).mul(normalGeometry));
+      return move.mul(vec4(positionGeometry, 1)).xyz;
+    })();
+  }
   const tint = attribute('tint', 'vec4').rgb, surface = attribute('surface', 'vec4');
-  const patches = mx_noise_float(positionLocal.mul(11)).mul(0.6).add(mx_noise_float(positionLocal.mul(47)).mul(0.4)).mul(0.5).add(0.5);
+  const patches = mx_noise_float(positionGeometry.mul(11)).mul(0.6).add(mx_noise_float(positionGeometry.mul(47)).mul(0.4)).mul(0.5).add(0.5);
   const mud = smoothstep(dirt.oneMinus(), dirt.oneMinus().add(0.12), patches).mul(dirt.greaterThan(0.01).select(0.94, 0));
   const color = tint.mul(tint);
   material.colorNode = mix(color, vec3(0.05, 0.027, 0.012), mud);

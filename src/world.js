@@ -6,12 +6,12 @@ export const SIZE = 440;          // metres
 export const CELL = 1;            // heightfield resolution
 export const N = SIZE / CELL + 1; // vertices per side
 export const HALF = SIZE / 2;
-export const TRACK_WIDTH = 16;
+export const TRACK_WIDTH = 11;
 
 const CONTROL = [
-  [0, -150], [70, -148], [135, -120], [150, -55], [105, -10], [140, 55],
-  [120, 130], [45, 150], [0, 100], [-55, 85], [-85, 150], [-150, 130],
-  [-150, 50], [-95, 10], [-145, -55], [-130, -135], [-65, -155],
+  [0, -150], [70, -148], [135, -120], [150, -55], [112, -8], [140, 55],
+  [120, 130], [45, 150], [2, 106], [-55, 85], [-85, 150], [-150, 130],
+  [-150, 50], [-108, 4], [-145, -55], [-130, -135], [-65, -155],
 ];
 // Features are placed by fraction of a lap.
 const JUMPS = [
@@ -115,7 +115,7 @@ export function createWorld() {
         // corners are banked, with a tall berm round the outside to lean on
         const out = Math.sign(bends[i]) * ((wx - p.x) * t.z - (wz - p.z) * t.x), sharp = Math.min(1, Math.abs(bends[i]) * 17) * (1 - m); // out: metres towards the outside
         const berm = Math.exp(-((d - TRACK_WIDTH * 0.68) ** 2) / (out > 0 ? 3 + sharp * 7 : 3)) * (0.9 + (out > 0 ? sharp * 0.75 : 0));
-        const shape = grade[i] + feature(s) * onT + berm + clamp(out, -9, 9) * sharp * 0.13 - m * 0.55;
+        const shape = grade[i] + feature(s) * onT + berm + clamp(out, -TRACK_WIDTH * 0.55, TRACK_WIDTH * 0.55) * sharp * 0.16 - m * 0.55;
         const lumps = (fbm(wx * 0.22, wz * 0.22, 3) - 0.45) * (0.35 + m * 0.7);
         rides = lerp(h, shape + lumps * 0.3, blend);
         h = lerp(h, shape + lumps, blend);
@@ -187,6 +187,7 @@ export function createWorld() {
   return {
     length, path, tangents, step, count, height, original, mud, onTrack, dirty,
     heightAt, normalAt, rideAt, trackAt: (x, z) => sample(onTrack, x, z), bends, mudAt: (x, z) => sample(mud, x, z), dig, pointAt, project, wrap, delta,
-    JUMPS, MUD, pools, pool,
+    curveAt(s) { const f = wrap(s) / step, i = Math.floor(f) % count; return lerp(bends[i], bends[(i + 1) % count], f - Math.floor(f)); },
+    JUMPS, MUD, pools, pool, edge: dist,
   };
 }

@@ -31,8 +31,8 @@ const opt = settings.values;
 const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(62, 1, 0.15, 1500);
 const world = createWorld();
-const { sky, sun, follow, setHaze } = buildSky(scene);
-const terrain = buildTerrain(scene, world);
+const { sky, sun, follow, setHaze } = buildSky(scene, renderer);
+const terrain = buildTerrain(scene, world, renderer);
 const props = buildProps(scene, world);
 const water = buildWater(scene, world);
 const effects = createEffects(scene, $('lens'));
@@ -53,7 +53,9 @@ const post = createPost(renderer, scene, camera, sun);
 const stage = $('stage');
 function resize() {
   const w = stage.clientWidth, h = stage.clientHeight;
-  renderer.setPixelRatio(Math.min(devicePixelRatio, 2) * opt.scale * ease.scale);
+  // sharp screens have far more pixels than the picture needs: past this many they only cost speed
+  const plenty = Math.sqrt(((touch ? 1.2e6 : 2.3e6) * Math.max(1, opt.scale ** 2)) / Math.max(1, w * h));
+  renderer.setPixelRatio(Math.min(Math.min(devicePixelRatio, 2) * opt.scale, plenty) * ease.scale);
   renderer.setSize(w, h, false);
   camera.aspect = w / h;
   camera.updateProjectionMatrix();
@@ -62,23 +64,33 @@ function resize() {
 }
 new ResizeObserver(resize).observe(stage);
 
-/** Steps the picture down when the graphics card cannot keep up, and undoes it if a frame limit was the real reason. */
-const EASE = [{ scale: 0.85 }, { rays: false }, { ao: false }, { scale: 0.7 }, { water: false }, { scale: 0.55 }];
-let ease = { scale: 1 }, easeLevel = 0, slowFrames = [], lastFps = 0, noGain = 0;
+/**
+ * Steps the picture down when the graphics card cannot keep up, and undoes it if a frame limit was the real reason.
+ * It starts judging in the menu and remembers the answer, so a race begins at a speed the machine can hold; each visit
+ * tries one step better than the last.
+ */
+const EASE = [{ scale: 0.85 }, { rays: false }, { scale: 0.7 }, { ao: false }, { water: false }, { bloom: false, blur: false }, { scale: 0.55 }];
+const EASE_STORE = 'offroad-beasts.ease';
+let easeLevel = 0, recent = [], lastFps = 0, noGain = 0;
+try { if (opt.autoRes) easeLevel = clamp((Number(localStorage.getItem(EASE_STORE)) || 0) - 1, 0, EASE.length); } catch { /* storage unavailable */ }
+let ease = Object.assign({ scale: 1 }, ...EASE.slice(0, easeLevel));
+const keepEase = () => { try { localStorage.setItem(EASE_STORE, easeLevel); } catch { /* ignore */ } };
+let warmUp = 1.5; // seconds after loading that say nothing about the speed
 function watchSpeed(raw) {
-  if (!opt.autoRes || state.mode !== 'race' || raw > 0.5 || noGain > 1 || easeLevel >= EASE.length) return;
-  slowFrames.push(raw);
-  const total = slowFrames.reduce((a, b) => a + b, 0);
-  if (total < 2.5) return;
-  const fps = slowFrames.length / total;
-  slowFrames = [];
+  if (warmUp > 0) { warmUp -= raw; return; }
+  if (!opt.autoRes || state.mode === 'paused' || state.mode === 'finished' || raw > 2 || noGain > 1 || easeLevel >= EASE.length) return;
+  recent.push(raw);
+  if (recent.reduce((a, b) => a + b, 0) < 1.1 || recent.length < 5) return;
+  const fps = 1 / recent.sort((a, b) => a - b)[recent.length >> 1]; // the usual frame, so one hitch does not count
+  recent = [];
   if (lastFps) noGain = fps > 27 && fps < lastFps * 1.05 ? noGain + 1 : 0;
-  if (noGain > 1) { ease = { scale: 1 }; applySettings(); return; } // something else sets the pace, such as a 30 fps limit
+  if (noGain > 1) { ease = { scale: 1 }; easeLevel = 0; keepEase(); applySettings(); return; } // something else sets the pace, such as a 30 fps limit
   lastFps = 0;
-  if (fps > 47) return;
+  if (fps > 51) return;
   lastFps = fps;
   const step = EASE[easeLevel++];
   ease = { ...ease, ...step };
+  keepEase();
   if ('scale' in step) resize(); else applySettings();
 }
 
@@ -86,12 +98,11 @@ function applySettings(key) {
   if (key === 'renderer') { location.reload(); return; }
   sun.castShadow = opt.shadows > 0;
   if (opt.shadows) sun.shadow.mapSize.set(opt.shadows, opt.shadows);
-  terrain.setRutResolution(opt.rutRes);
   props.setQuality(opt);
   camera.far = Math.max(600, opt.distance * 1.6);
   sky.scale.setScalar(camera.far * 0.9);
   setHaze(2.6 / opt.distance);
-  if (key && key in opt && !['volume', 'fps', 'guide', 'splatter', 'shake'].includes(key)) { ease = { scale: 1 }; easeLevel = noGain = lastFps = 0; }
+  if (key && key in opt && !['volume', 'fps', 'guide', 'splatter', 'shake'].includes(key)) { ease = { scale: 1 }; easeLevel = noGain = lastFps = 0; recent = []; keepEase(); }
   const now = { ...opt, ...ease };
   water.setReflections(now.water);
   if (!key || ['preset', 'aa', 'blur', 'bloom', 'ao', 'rays', 'shadows', 'autoRes'].includes(key)) post.build(now);
@@ -104,7 +115,7 @@ function applySettings(key) {
 // ---------- game state ----------
 const state = {
   mode: 'menu', key: 'light', time: 0, countdown: 0, score: 0, total: 0, s: 0, camMode: 0,
-  crashTimer: 0, offTimer: 0, place: 1, lastBeep: 4, bestLap: 0, lapStart: 0, lap: 1, shake: 0,
+  crashTimer: 0, offTimer: 0, place: 1, lastBeep: 4, bestLap: 0, lapStart: 0, lap: 1, shake: 0, side: 0,
 };
 let player, model, rivals = [], ragdoll = null;
 const models = {}; // built the first time each bike is picked
@@ -287,7 +298,7 @@ function collide() {
 let controls = { throttle: 0, brake: 0, steer: 0, lean: 0, boost: false };
 function simulate(dt) {
   const racing = state.mode === 'race';
-  controls.guide = opt.guide ? guideTo(player, world, state.s) : 0;
+  controls.guide = guideTo(player, world, state.s, opt.guide);
   const locked = !racing || player.crashed;
   player.step(dt, locked ? { throttle: 0, brake: 1, steer: 0, lean: 0, parked: true } : controls);
   if (state.mode === 'countdown' || state.mode === 'menu') player.halt();
@@ -295,7 +306,7 @@ function simulate(dt) {
 
   state.time += dt;
   for (const r of rivals) {
-    r.step(dt, true, state.total);
+    r.step(dt, true, state.total, state.side);
     if (!r.finished && r.total >= world.length * LAPS) r.finished = state.time;
   }
   if (!racing) return;
@@ -304,6 +315,7 @@ function simulate(dt) {
   const p = world.project(player.pos.x, player.pos.z, state.s);
   state.total += world.delta(p.s, state.s);
   state.s = p.s;
+  { const { pos, tan } = world.pointAt(p.s); state.side = (player.pos.x - pos.x) * -tan.z + (player.pos.z - pos.z) * tan.x; }
 
   const lap = Math.floor(state.total / world.length) + 1;
   if (lap > state.lap) {
@@ -363,7 +375,7 @@ function finish() {
 // ---------- camera ----------
 const camPos = new THREE.Vector3(), camLook = new THREE.Vector3(), want = new THREE.Vector3();
 const heading = new THREE.Vector3(0, 0, 1), dir = new THREE.Vector3();
-let camRise = 0, camTilt = 0, dip = 0, dipSpeed = 0;
+let camRise = 0, camGrip = 13, camTip = 0, camTilt = 0, dip = 0, dipSpeed = 0;
 function updateCamera(dt, snap) {
   const spec = player.spec;
   if (state.mode === 'menu') {
@@ -374,21 +386,25 @@ function updateCamera(dt, snap) {
     camLook.copy(player.pos);
     camLook.y += 0.2;
   } else {
-    // behind the line of travel, looking slightly into the corner
-    const facing = player.course - player.slide * 0.3 - player.bank * 0.1;
+    // Behind the line of travel and a little late, so the bike swings round in the picture before the view follows it.
+    const facing = player.course - player.slide * 0.35;
     dir.set(Math.sin(facing), 0, Math.cos(facing));
-    if (!player.crashed) heading.lerp(dir, snap ? 1 : 1 - Math.exp(-dt * 8)).normalize();
-    // Fixed to the bike, so it stays just as close flat out as it is on the start line. Only height is smoothed.
+    if (!player.crashed) heading.lerp(dir, snap ? 1 : 1 - Math.exp(-dt * 5.5)).normalize();
     const cine = state.camMode === 2, pace = clamp(Math.abs(player.speed) / spec.top, 0, 1.3);
-    const dist = [2.35, 4, 6][state.camMode] + spec.base * 0.35 + pace * 0.3;
-    const height = [1.2, 1.55, 0.9][state.camMode];
-    camRise = snap ? player.pos.y : lerp(camRise, player.pos.y, 1 - Math.exp(-dt * 11));
-    camRise = clamp(camRise, player.pos.y - 0.6, player.pos.y + 0.6);
+    const dist = [2.5, 4.2, 6][state.camMode] + spec.base * 0.35 + pace * 0.4;
+    const height = [1.45, 2, 0.9][state.camMode];
+    // On the ground the view keeps up with the bike. In the air it hangs back, so the bike is seen to leave the ground.
+    camGrip = snap ? 13 : lerp(camGrip, player.grounded ? 13 : 2.6, 1 - Math.exp(-dt * (player.grounded ? 3 : 12)));
+    camRise = snap ? player.pos.y : lerp(camRise, player.pos.y, 1 - Math.exp(-dt * camGrip));
+    camRise = clamp(camRise, player.pos.y - 1.15, player.pos.y + 0.7);
+    // and it tips to show the ground that is coming
+    const ahead = clamp((world.rideAt(player.pos.x + heading.x * 11, player.pos.z + heading.z * 11) - world.rideAt(player.pos.x, player.pos.z)) * 0.3, -1, 0.9);
+    camTip = snap ? ahead : lerp(camTip, ahead, 1 - Math.exp(-dt * 3.5));
     camPos.copy(player.pos).addScaledVector(heading, cine ? -dist * 0.55 : -dist);
     if (cine) camPos.addScaledVector(dir.set(-heading.z, 0, heading.x), dist * 0.85);
-    camPos.y = Math.max(camRise + height, world.heightAt(camPos.x, camPos.z) + 0.55);
-    camLook.copy(player.pos).addScaledVector(heading, cine ? 0.6 : 3);
-    camLook.y = camRise + [0.62, 0.7, 0.3][state.camMode];
+    camPos.y = Math.max(camRise + height - camTip * 0.35, world.heightAt(camPos.x, camPos.z) + 0.7);
+    camLook.copy(player.pos).addScaledVector(heading, cine ? 0.6 : 4);
+    camLook.y = camRise + (cine ? 0.3 : 0.55 + camTip);
   }
   camera.position.copy(camPos);
   state.shake *= Math.exp(-dt * 5);
@@ -402,9 +418,9 @@ function updateCamera(dt, snap) {
     camera.position.y += (Math.random() - 0.5) * state.shake * 0.3;
   }
   camera.lookAt(camLook);
-  if (state.mode !== 'menu') camera.rotateZ((camTilt = lerp(camTilt, state.camMode === 2 ? 0 : player.lean * 0.11, 1 - Math.exp(-dt * 6))));
+  if (state.mode !== 'menu') camera.rotateZ((camTilt = lerp(camTilt, state.camMode === 2 ? 0 : player.lean * 0.15, 1 - Math.exp(-dt * 5))));
   const fast = clamp(Math.abs(player.speed) / spec.top, 0, 1.3);
-  camera.fov = lerp(camera.fov, state.mode === 'menu' ? 42 : 62 + fast * 14, snap ? 1 : 1 - Math.exp(-dt * 4));
+  camera.fov = lerp(camera.fov, state.mode === 'menu' ? 42 : 60 + fast * 13 + (player.boosting ? 5 : 0), snap ? 1 : 1 - Math.exp(-dt * 4));
   // the menu keeps the bike clear of the buttons
   if (state.mode === 'menu') camera.setViewOffset(stage.clientWidth, stage.clientHeight, -stage.clientWidth * 0.16, stage.clientHeight * 0.1, stage.clientWidth, stage.clientHeight);
   else camera.clearViewOffset();
@@ -421,17 +437,16 @@ function snapCamera() {
 // ---------- HUD ----------
 const clock = (t) => `${Math.floor(t / 60)}:${(t % 60).toFixed(2).padStart(5, '0')}`;
 const map = $('map').getContext('2d');
+const outline = new Path2D(), onMap = (p) => [80 - (p.x * 160) / 340, 80 - (p.z * 160) / 340];
+world.path.forEach((p, i) => (i % 4 ? 0 : i ? outline.lineTo(...onMap(p)) : outline.moveTo(...onMap(p))));
+outline.closePath();
 function drawMap() {
-  const s = 160 / 340, at = (p) => [80 - p.x * s, 80 - p.z * s];
   map.clearRect(0, 0, 160, 160);
   map.lineJoin = 'round';
   map.strokeStyle = 'rgba(244,239,230,.55)';
   map.lineWidth = 5;
-  map.beginPath();
-  world.path.forEach((p, i) => (i ? map.lineTo(...at(p)) : map.moveTo(...at(p))));
-  map.closePath();
-  map.stroke();
-  const dot = (p, color, r) => { map.fillStyle = color; map.beginPath(); map.arc(...at(p), r, 0, 7); map.fill(); };
+  map.stroke(outline);
+  const dot = (p, color, r) => { map.fillStyle = color; map.beginPath(); map.arc(...onMap(p), r, 0, 7); map.fill(); };
   for (const r of rivals) dot(r.pos, '#1a1a1a', 3.5);
   dot(player.pos, '#ff6a13', 5);
 }
@@ -481,10 +496,14 @@ function frame(now) {
     for (let i = 0; i < steps; i++) simulate(smoothDt / steps);
 
     handleEvents();
-    syncModel(model, player);
+    const fine = opt.distance >= 480, sunlit = opt.shadows > 0;
+    model.detail(fine || state.mode === 'menu', sunlit);
+    syncModel(model, player, true, dt);
     for (const r of rivals) {
       if (!r.model.root.visible) continue;
-      syncModel(r.model, r, r.pos.distanceToSquared(camPos) < 400);
+      const gap = r.pos.distanceTo(camPos);
+      r.model.detail(gap < (fine ? 16 : 8), sunlit && gap < 38, state.mode === 'countdown' || gap > 2.2); // never fills the screen
+      syncModel(r.model, r, gap > 2.2 && gap < (fine ? 12 : 6), dt);
       if (state.mode === 'race' || state.mode === 'finished') {
         effects.fromVehicle(r, dt, false, 0.45 * opt.particles);
         if (r.pos.distanceToSquared(camPos) < 3600) paintRuts(r, 1 + rivals.indexOf(r));
@@ -521,6 +540,7 @@ function frame(now) {
   follow(state.mode === 'menu' ? player.pos : want.copy(player.pos).addScaledVector(heading, 22));
   sky.position.copy(camera.position);
   props.cull(camera.position);
+  terrain.cull(camera.position, opt.distance);
   water.update(camera.position);
   watchSpeed(raw);
   post.render(now, rush);

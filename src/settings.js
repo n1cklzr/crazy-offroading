@@ -1,12 +1,12 @@
 // Graphics, audio and camera options: presets, persistence and the settings screen.
 export const PRESETS = {
-  low:    { scale: 0.75, shadows: 0,    bloom: false, aa: false, scenery: 0.35, particles: 0.4, distance: 260, blur: false, rutRes: 1024, ao: false, water: false, rays: false },
-  medium: { scale: 1,    shadows: 1024, bloom: false, aa: true,  scenery: 0.6,  particles: 0.7, distance: 360, blur: false, rutRes: 1024, ao: false, water: false, rays: false },
-  high:   { scale: 1,    shadows: 2048, bloom: true,  aa: true,  scenery: 1,    particles: 1,   distance: 480, blur: true,  rutRes: 2048, ao: true,  water: true,  rays: true },
-  ultra:  { scale: 1.5,  shadows: 4096, bloom: true,  aa: true,  scenery: 1,    particles: 1.6, distance: 700, blur: true,  rutRes: 2048, ao: true,  water: true,  rays: true },
+  low:    { scale: 0.75, shadows: 0,    bloom: false, aa: false, scenery: 0.35, particles: 0.4, distance: 260, blur: false, ao: false, water: false, rays: false },
+  medium: { scale: 1,    shadows: 1024, bloom: false, aa: true,  scenery: 0.6,  particles: 0.7, distance: 360, blur: false, ao: false, water: false, rays: false },
+  high:   { scale: 1,    shadows: 2048, bloom: true,  aa: true,  scenery: 1,    particles: 1,   distance: 480, blur: true,  ao: true,  water: true,  rays: true },
+  ultra:  { scale: 1.5,  shadows: 4096, bloom: true,  aa: true,  scenery: 1,    particles: 1.6, distance: 700, blur: true,  ao: true,  water: true,  rays: true },
 };
 
-const EXTRAS = { renderer: 'auto', autoRes: true, guide: true, splatter: true, shake: true, fps: false, volume: 0.7 };
+const EXTRAS = { renderer: 'auto', autoRes: true, guide: 0.75, splatter: true, shake: true, fps: false, volume: 0.7 };
 
 export const OPTIONS = [
   { group: 'Graphics' },
@@ -22,11 +22,10 @@ export const OPTIONS = [
   { key: 'particles', label: 'Mud particles', choices: [[0.4, 'Low'], [0.7, 'Medium'], [1, 'High'], [1.6, 'Extreme']] },
   { key: 'distance', label: 'View distance', choices: [[260, 'Near'], [360, 'Medium'], [480, 'Far'], [700, 'Very far']] },
   { key: 'blur', label: 'Speed blur', choices: [[false, 'Off'], [true, 'On']] },
-  { key: 'rutRes', label: 'Mud rut detail', choices: [[1024, 'Standard'], [2048, 'High']] },
   { key: 'renderer', label: 'Renderer (reloads)', choices: [['auto', 'WebGPU'], ['webgl', 'WebGL 2']] },
   { key: 'autoRes', label: 'Lower quality if slow', choices: [[false, 'Off'], [true, 'On']] },
   { group: 'Game' },
-  { key: 'guide', label: 'Steering help', choices: [[false, 'Off'], [true, 'On']] },
+  { key: 'guide', label: 'Steering help', choices: [[0, 'Off'], [0.75, 'Normal'], [0.95, 'Strong']] },
   { key: 'splatter', label: 'Mud on camera', choices: [[false, 'Off'], [true, 'On']] },
   { key: 'shake', label: 'Camera shake', choices: [[false, 'Off'], [true, 'On']] },
   { key: 'fps', label: 'Frame rate counter', choices: [[false, 'Off'], [true, 'On']] },

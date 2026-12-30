@@ -28,13 +28,13 @@ export function createRivals(scene, world) {
         const row = Math.floor(i / 2);
         this.total = -6 - row * 7 + 3;
         this.s = world.wrap(this.total);
-        this.lateral = (i % 2 ? 1 : -1) * 3 + (row === 2 ? 3 : 0);
+        this.lateral = row === 2 ? 4.4 : (i % 2 ? 1 : -1) * 2.7;
         this.line = this.lateral;
         this.speed = 0; this.vy = 0; this.air = false; this.finished = 0; this.whip = 0; this.lean = 0;
         this.step(0, false, 0);
         this.model.dirty(0);
       },
-      step(dt, racing, playerTotal) {
+      step(dt, racing, playerTotal, playerSide = 0) {
         const here = world.pointAt(this.s, this.lateral);
         const a = world.pointAt(this.s + 6).tan, b = world.pointAt(this.s + 28).tan;
         const bend = Math.acos(clamp(a.dot(b), -1, 1));
@@ -43,10 +43,18 @@ export function createRivals(scene, world) {
         const gap = clamp((playerTotal - this.total) / 80, -1, 1); // rubber band keeps the pack close
         let target = spec.top * 0.92 * this.skill * (1 - Math.min(0.45, bend * 0.5)) * (1 - mud * 0.25) * (1 + gap * 0.16);
         if (!racing) target = 0;
+        this.line = lerp(this.line, Math.sin(this.total * 0.021 + i * 1.7) * TRACK_WIDTH * 0.25, dt * 0.4);
+        // close behind or alongside the player: take the other side of the track instead of riding up their back
+        const near = playerTotal - this.total, room = this.lateral - playerSide;
+        if (racing && near > -4 && near < 12 && Math.abs(room) < 2.6) {
+          const side = Math.abs(playerSide) > TRACK_WIDTH * 0.2 ? -Math.sign(playerSide) : Math.sign(room || 1);
+          this.lateral += clamp(playerSide + side * 2.8 - this.lateral, -1, 1) * 3.2 * dt;
+          this.line = this.lateral;
+          if (near > 0 && near < 5) target = Math.min(target, this.speed - 1.5);
+        } else this.lateral = lerp(this.lateral, this.line, racing ? dt * 0.7 : 0);
+        this.lateral = clamp(this.lateral, -TRACK_WIDTH * 0.45, TRACK_WIDTH * 0.45);
         this.brake = racing && !this.air && this.speed > target + 0.6 ? 1 : 0;
         if (!this.air) this.speed += clamp(target - this.speed, -16 * dt, spec.pull * 0.75 * dt);
-        this.line = lerp(this.line, Math.sin(this.total * 0.021 + i * 1.7) * TRACK_WIDTH * 0.25, dt * 0.4);
-        this.lateral = lerp(this.lateral, this.line, racing ? dt * 0.7 : 0);
         this.s = world.wrap(this.s + this.speed * dt);
         this.total += this.speed * dt;
 
@@ -72,7 +80,8 @@ export function createRivals(scene, world) {
         this.pitch = lerp(this.pitch, wantPitch, dt ? Math.min(1, dt * 8) : 1);
         this.quat.setFromEuler(new THREE.Euler(-this.pitch, yaw, 0, 'YXZ'));
         this.steer = clamp(turn * 0.5, -0.4, 0.4);
-        this.lean = !this.air ? clamp(-turn * this.speed * 0.045, -0.6, 0.6) : lerp(this.lean, 0, dt * 3);
+        this.turnRate = world.curveAt(this.s) * this.speed;
+        this.lean = lerp(this.lean, this.air ? 0 : clamp(-Math.atan(this.turnRate * this.speed / 14), -0.8, 0.8), Math.min(1, dt * 6));
         this.whip = lerp(this.whip, this.air && i % 2 === 0 ? (turn > 0 ? 0.7 : -0.7) : 0, Math.min(1, dt * 4));
         const cos = Math.cos(yaw), sin = Math.sin(yaw);
         for (const w of this.wheels) {

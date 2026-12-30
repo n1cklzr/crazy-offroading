@@ -9,11 +9,15 @@ const ease = (from, to, rate, dt) => from + (to - from) * (1 - Math.exp(-rate * 
 const nearest = (angle) => angle - Math.round(angle / TAU) * TAU;
 const turnY = new THREE.Quaternion(), turnX = new THREE.Quaternion(), X = new THREE.Vector3(1, 0, 0), Y = new THREE.Vector3(0, 1, 0);
 
-/** Angle from the bike to the track ahead, + when the track goes right. 0 when riding across or against it. */
-export function guideTo(v, world, s) {
-  const { tan } = world.pointAt(s + 4 + Math.abs(v.speed) * 0.35);
-  const off = nearest(v.course - Math.atan2(tan.x, tan.z));
-  return Math.abs(off) < 0.6 ? off : 0;
+/**
+ * What the track does just ahead: `curve` is how sharply it bends (1/m) and `off` the angle to it, both + to the right.
+ * `help` (0 to 1) is how much of the bend the bike takes by itself. Null when riding across or away from the track.
+ */
+export function guideTo(v, world, s, help = 0.7) {
+  const pace = Math.abs(v.speed), at = world.pointAt(s + 2 + pace * 0.22);
+  const off = nearest(v.course - Math.atan2(at.tan.x, at.tan.z)), out = Math.hypot(at.pos.x - v.pos.x, at.pos.z - v.pos.z) - (2 + pace * 0.22);
+  if (!help || v.speed < 1 || Math.abs(off) > 0.9 || out > 9) return null;
+  return { curve: world.curveAt(s + 1 + pace * 0.2), off, help: help * (1 - Math.max(0, Math.abs(off) - 0.5) / 0.4) };
 }
 
 export class Vehicle {
@@ -35,6 +39,8 @@ export class Vehicle {
     this.speed = 0;        // along the course, level with the ground
     this.climb = 0;        // vertical speed
     this.bar = 0;          // what the rider asks for, smoothed: -1 left to 1 right
+    this.ask = 0;          // the corner the bike is set up for, m/s² to the right
+    this.turnRate = 0;     // how fast it is going round, + right
     this.held = this.side = 0; // how long the bars have been turned, and which way
     this.bank = 0;         // lean into the turn, + right
     this.bankRate = 0;
@@ -85,11 +91,12 @@ export class Vehicle {
     const gas = input.throttle || 0, brakes = input.brake || 0, sit = input.lean || 0; // sit: +1 leans back
     const wanted = clamp(input.steer || 0, -1, 1);
     // a tap is a small correction, a held turn builds to everything the tyres have
-    this.held = wanted && wanted * this.side >= 0 ? Math.min(1, this.held + dt / 0.32) : 0;
+    this.held = wanted && wanted * this.side >= 0 ? Math.min(1, this.held + dt / 0.45) : 0;
     this.side = Math.sign(wanted);
-    this.bar = ease(this.bar, this.side * Math.min(Math.abs(wanted), 0.42 + 0.58 * this.held), wanted * this.bar < 0 ? 20 : 15, dt);
+    this.bar = ease(this.bar, this.side * Math.min(Math.abs(wanted), 0.5 + 0.5 * this.held), wanted * this.bar < 0 ? 14 : 11, dt);
     this.brake = input.parked ? 0 : brakes; // for the levers
     const boosting = input.boost && this.boost > 0.02 && gas > 0;
+    this.boosting = boosting;
     this.boost = clamp(this.boost + (boosting ? -0.35 : 0.08) * dt, 0, 1);
 
     // ---- the ground under each wheel ----
@@ -180,17 +187,29 @@ export class Vehicle {
     const support = clamp(-camber * side, -0.25, 0.7) * G; // a berm holds the bike up; an off-camber corner lets go sooner
     const digIn = 1 + Math.min(0.25, Math.abs(this.slide) * 0.5); // a slide turns tighter
     const grip = (s.grip * (1 - mud * 0.2) + support) * digIn * (lifting ? 0.45 : 1);
-    let ask = this.bar * Math.min(grip, (pace * pace) / s.circle);
-    // steering help: with the bars let go, ease onto the line of the track
-    if (input.guide && Math.abs(wanted) < 0.1) ask += clamp(input.guide * 1.2, -0.3, 0.3) * pace * clamp(pace / 10, 0, 1);
-    const flick = s.flick * (this.hold > 0 ? 1 : 0.5), leanGoal = Math.atan(ask / G) * this.hold;
-    this.bankRate += ((leanGoal - this.bank) * flick * flick - this.bankRate * 2 * flick) * dt;
+    // Steering moves the bike off the line; the line itself already bends with the track. Without that a player has to
+    // pump the bars all the way round every corner, and the bike never settles.
+    const g = this.speed > 0 && input.guide;
+    let ask = this.bar * Math.min(g ? s.turn * (1 - 0.35 * g.help) : s.grip, (pace * pace) / s.circle);
+    if (g) {
+      ask += g.curve * pace * pace * g.help;
+      ask += clamp(g.off * 1.5, -0.35, 0.35) * pace * g.help * (1 - Math.min(1, Math.abs(this.bar) * 2)); // let go and it straightens up
+    }
+    // arriving too fast for the corner: the front pushes wide and that eats speed until the tyres bite
+    const over = clamp(Math.abs(ask) / grip - 1, 0, 1.2) * this.hold;
+    ask = clamp(ask, -grip, grip);
+    this.ask = ease(this.ask, ask, 18, dt);
+    // the weight of bike and rider has to be tipped in and picked up again
+    const flick = s.flick * (this.hold > 0 ? 1 : 0.5), leanGoal = Math.atan(this.ask / G) * this.hold;
+    this.bankRate += ((leanGoal - this.bank) * flick * flick - this.bankRate * 1.8 * flick) * dt;
     this.bank += this.bankRate * dt;
-    const corner = lerp(ask, G * Math.tan(this.bank), 0.55) * this.hold; // sideways acceleration
-    const turn = corner / (Math.max(pace, 1.5) * (this.speed < 0 ? -1 : 1)) + (this.hold > 0 ? 0 : this.bar * 0.4);
+    // a slope pulls the bike down it: that is what carries it round a berm
+    const corner = (lerp(this.ask, G * Math.tan(this.bank), 0.6 * clamp((pace - 4) / 8, 0, 1)) - clamp(camber, -0.6, 0.6) * G * 0.45) * this.hold; // sideways acceleration
+    const turn = corner / (Math.max(pace, 1.5) * (this.speed < 0 ? -1 : 1)) + (this.hold > 0 ? 0 : this.bar * 0.3);
+    this.turnRate = turn;
     this.course = nearest(this.course - turn * dt);
     // hard corners cost speed, so holding the gas and turning settles at a pace the corner can take
-    pull -= s.scrub * (corner / s.grip) ** 2 * clamp((pace - 6) / 8, 0, 1) * this.hold;
+    pull -= (s.scrub * (corner / s.grip) ** 2 + over * 15) * clamp((pace - 6) / 8, 0, 1) * this.hold;
 
     // ---- slides: always an angle that is held, never a spin ----
     const moving = clamp((pace - 4) / 6, 0, 1);
@@ -213,7 +232,7 @@ export class Vehicle {
     this.whip = ease(this.whip, throwIt, throwIt ? 4 : 9, dt);
     this.peakWhip = Math.max(this.peakWhip, Math.abs(this.whip));
 
-    this.lean = -this.bank;
+    this.lean = -this.bank * 0.92;
     // bars: turned in at a crawl, nearly straight at speed, opposite lock in a slide
     this.steer = ease(this.steer, clamp(this.bar * s.steer / (1 + pace * 0.16) - this.slide * 0.9, -0.7, 0.7), 14, dt);
     this.place(dt, input);

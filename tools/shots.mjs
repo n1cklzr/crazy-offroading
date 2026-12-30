@@ -15,7 +15,7 @@ const browser = await chromium.launch({ headless: !webgpu, args: [...args, '--ig
 const page = await browser.newPage(phone ? { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true } : { viewport: { width, height } });
 const errors = [];
 page.on('pageerror', (e) => errors.push(e.stack.slice(0, 400)));
-page.on('console', (m) => ['error', 'warning'].includes(m.type()) && !m.text().includes('GPU stall') && errors.push(m.text().slice(0, 300)));
+page.on('console', (m) => ['error', 'warning'].includes(m.type()) && !m.text().includes('GPU stall') && errors.push(m.text().slice(0, 900)));
 await page.addInitScript(({ renderer, preset }) => localStorage.setItem('offroad-beasts.settings', JSON.stringify({ preset, ...(preset === 'medium' ? { scenery: 0.35 } : {}), autoRes: false, renderer })), { renderer: webgpu ? 'auto' : 'webgl', preset: process.env.PRESET || 'medium' });
 // file:// is not a secure context for WebGPU everywhere, so serve from localhost
 const html = readFileSync(new URL('../index.html', import.meta.url));
