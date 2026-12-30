@@ -3,29 +3,32 @@ import * as THREE from 'three';
 import { clamp, lerp } from './noise.js';
 import { TRACK_WIDTH } from './world.js';
 import { makeVehicle } from './models.js';
+import { VEHICLES } from './specs.js';
 
 const NAMES = ['REAPER', 'MUDFOOT', 'KAT-5', 'DIESEL', 'ZIGGY'];
-const COLORS = [0x111114, 0xe8e2d0, 0x0f766e, 0x7e22ce, 0xeab308];
+const COLORS = [0x26262b, 0xb91c1c, 0x0f766e, 0x3b2a86, 0xd9dce0];
+const KEYS = Object.keys(VEHICLES);
 
-export function createRivals(scene, world, spec) {
+/** Five riders spread over the line-up, all sharing the pace of whatever the player rides (`spec.top`, set by the game). */
+export function createRivals(scene, world) {
   return NAMES.map((name, i) => {
-    const model = makeVehicle(spec, { color: COLORS[i], riderColor: COLORS[i] });
+    const spec = { ...VEHICLES[KEYS[(i + 1) % KEYS.length]] };
+    const model = makeVehicle(spec, { riderColor: COLORS[i], detailed: false });
     scene.add(model.root);
     const rival = {
       name, model,
       skill: 0.86 + i * 0.045,
       pos: new THREE.Vector3(), vel: new THREE.Vector3(), quat: new THREE.Quaternion(),
-      wheels: (spec.kind === 'bike' ? [1, -1] : [1, 1, -1, -1]).map((z, n) => ({
-        front: z > 0, contact: true, slip: 0.2, mud: 0, comp: spec.rest * 0.4, spin: 0,
-        ground: new THREE.Vector3(), side: spec.kind === 'bike' ? 0 : (n % 2 ? 1 : -1),
+      wheels: [1, -1].map((z) => ({
+        front: z > 0, contact: true, slip: 0.2, mud: 0, comp: spec.rest * 0.5, spin: 0, ground: new THREE.Vector3(),
       })),
-      spec, bike: spec.kind === 'bike', steer: 0, lean: 0, whip: 0, wheelie: 0,
+      spec, steer: 0, brake: 0, lean: 0, whip: 0, wheelie: 0,
       s: 0, speed: 0, lateral: 0, total: 0, vy: 0, air: false, pitch: 0, finished: 0,
       reset() {
         const row = Math.floor(i / 2);
         this.total = -6 - row * 7 + 3;
         this.s = world.wrap(this.total);
-        this.lateral = (i % 2 ? 1 : -1) * (spec.kind === 'bike' ? 3 : 4) + (row === 2 ? 3 : 0);
+        this.lateral = (i % 2 ? 1 : -1) * 3 + (row === 2 ? 3 : 0);
         this.line = this.lateral;
         this.speed = 0; this.vy = 0; this.air = false; this.finished = 0; this.whip = 0; this.lean = 0;
         this.step(0, false, 0);
@@ -40,6 +43,7 @@ export function createRivals(scene, world, spec) {
         const gap = clamp((playerTotal - this.total) / 80, -1, 1); // rubber band keeps the pack close
         let target = spec.top * 0.82 * this.skill * (1 - Math.min(0.45, bend * 0.5)) * (1 - mud * 0.25) * (1 + gap * 0.16);
         if (!racing) target = 0;
+        this.brake = racing && !this.air && this.speed > target + 0.6 ? 1 : 0;
         if (!this.air) this.speed += clamp(target - this.speed, -16 * dt, (spec.drive / spec.mass) * 0.75 * dt);
         this.line = lerp(this.line, Math.sin(this.total * 0.021 + i * 1.7) * TRACK_WIDTH * 0.25, dt * 0.4);
         this.lateral = lerp(this.lateral, this.line, racing ? dt * 0.7 : 0);
@@ -47,7 +51,7 @@ export function createRivals(scene, world, spec) {
         this.total += this.speed * dt;
 
         const next = world.pointAt(this.s, this.lateral);
-        const ride = next.pos.y + spec.wheelR + spec.rest * 0.15;
+        const ride = next.pos.y + spec.wheelR;
         const prevY = this.air ? this.pos.y : (dt ? this.pos.y : ride);
         this.vy -= 14 * dt;
         let y = prevY + this.vy * dt;
@@ -68,12 +72,16 @@ export function createRivals(scene, world, spec) {
         this.pitch = lerp(this.pitch, wantPitch, dt ? Math.min(1, dt * 8) : 1);
         this.quat.setFromEuler(new THREE.Euler(-this.pitch, yaw, 0, 'YXZ'));
         this.steer = clamp(turn * 0.5, -0.4, 0.4);
-        this.lean = this.bike && !this.air ? clamp(-turn * this.speed * 0.045, -0.6, 0.6) : lerp(this.lean, 0, dt * 3);
-        this.whip = lerp(this.whip, this.bike && this.air && i % 2 === 0 ? (turn > 0 ? 0.7 : -0.7) : 0, Math.min(1, dt * 4));
+        this.lean = !this.air ? clamp(-turn * this.speed * 0.045, -0.6, 0.6) : lerp(this.lean, 0, dt * 3);
+        this.whip = lerp(this.whip, this.air && i % 2 === 0 ? (turn > 0 ? 0.7 : -0.7) : 0, Math.min(1, dt * 4));
         const cos = Math.cos(yaw), sin = Math.sin(yaw);
         for (const w of this.wheels) {
-          const lz = (w.front ? 1 : -1) * spec.base / 2, lx = w.side * spec.track / 2;
-          w.ground.set(this.pos.x + cos * lx + sin * lz, next.pos.y, this.pos.z - sin * lx + cos * lz);
+          const lz = (w.front ? 1 : -1) * spec.base / 2, gx = this.pos.x + sin * lz, gz = this.pos.z + cos * lz;
+          const gy = world.heightAt(gx, gz);
+          w.ground.set(gx, gy, gz);
+          // each wheel follows the ground under it, and drops when the bike is flying
+          const want = this.air ? 0.02 : clamp(gy + spec.wheelR - (this.pos.y + Math.sin(this.pitch) * lz) + spec.rest * 0.5, 0, spec.rest);
+          w.comp = lerp(w.comp, want, dt ? Math.min(1, dt * 25) : 1);
           w.contact = !this.air;
           w.mud = mud;
           w.slip = 0.1 + mud * 0.5;

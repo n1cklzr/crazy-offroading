@@ -1,4 +1,4 @@
-// Raycast-suspension rigid body used by trucks and bikes. Forward is +Z, up is +Y.
+// Raycast-suspension rigid body for the bikes. Forward is +Z, up is +Y.
 import * as THREE from 'three';
 import { clamp, lerp } from './noise.js';
 
@@ -12,19 +12,17 @@ export class Vehicle {
   constructor(spec, world) {
     this.spec = spec;
     this.world = world;
-    this.bike = spec.kind === 'bike';
     this.pos = V();
     this.quat = new THREE.Quaternion();
     this.vel = V();
     this.ang = V(); // world-space angular velocity
-    const [w, h, l] = this.bike ? [0.7, 1.3, spec.base * 1.25] : [spec.track, spec.size[1] * 2, spec.base * 1.25];
+    const [w, h, l] = [0.7, 1.3, spec.base * 1.25];
     this.inertia = V().set(h * h + l * l, w * w + l * l, w * w + h * h).multiplyScalar(spec.mass / 12);
-    const hz = spec.base / 2, hx = spec.track / 2;
-    this.wheels = (this.bike ? [[0, hz], [0, -hz]] : [[-hx, hz], [hx, hz], [-hx, -hz], [hx, -hz]])
-      .map(([x, z]) => ({
-        local: new THREE.Vector3(x, 0, z), front: z > 0, comp: 0, contact: false,
+    const hz = spec.base / 2;
+    this.wheels = [hz, -hz].map((z) => ({
+        local: new THREE.Vector3(0, 0, z), front: z > 0, comp: 0, contact: false,
         spin: 0, slip: 0, mud: 0, pos: V(), ground: V(),
-      }));
+    }));
     this.reset(0);
   }
 
@@ -59,8 +57,9 @@ export class Vehicle {
     torque.set(0, 0, 0);
 
     const speed = this.vel.dot(fwd);
-    const steerMax = s.steer / (1 + Math.abs(speed) * (this.bike ? 0.09 : 0.045));
+    const steerMax = s.steer / (1 + Math.abs(speed) * 0.09);
     this.steer = lerp(this.steer, (input.steer || 0) * steerMax, 1 - Math.exp(-dt * 9));
+    this.brake = input.parked ? 0 : input.brake || 0; // for the levers
     const boosting = input.boost && this.boost > 0.02 && input.throttle > 0;
     this.boost = clamp(this.boost + (boosting ? -0.35 : 0.08) * dt, 0, 1);
 
@@ -102,26 +101,24 @@ export class Vehicle {
       wr.crossVectors(wf, n);
 
       const vLong = pv.dot(wf), vLat = pv.dot(wr);
-      const mudGrip = 1 - mud * (this.bike ? 0.45 : s.wheelR > 0.8 ? 0.2 : 0.35);
+      const mudGrip = 1 - mud * 0.45;
       const maxF = s.grip * mudGrip * Math.max(load, wheelLoad * 4);
 
       let drive = 0;
-      const driven = this.bike ? !w.front : true;
-      const share = this.bike ? 1 : 0.25;
+      const driven = !w.front;
       if (driven && input.throttle > 0) {
         const curve = clamp(1 - Math.max(0, speed) / (s.top * (boosting ? 1.25 : 1)), 0, 1);
-        drive = s.drive * share * input.throttle * Math.min(1, curve * 1.8) * (boosting ? 1.45 : 1);
-        if (s.sound === 'twostroke') drive *= 0.75 + 0.45 * clamp((speed - 5) / 8, 0, 1); // powerband
+        drive = s.drive * input.throttle * Math.min(1, curve * 1.8) * (boosting ? 1.45 : 1);
       }
       if (input.brake > 0) {
-        if (speed > 1) drive -= s.mass * 9 * share * input.brake * (this.bike ? (w.front ? 0.5 : 0.5) : 1);
-        else if (driven && speed > -9 && !input.parked) drive -= s.drive * 0.45 * share * input.brake;
+        if (speed > 1) drive -= s.mass * 4.5 * input.brake;
+        else if (driven && speed > -9 && !input.parked) drive -= s.drive * 0.45 * input.brake;
       }
       // rolling resistance, much heavier in mud
-      drive -= vLong * s.mass * (0.012 + mud * (s.wheelR > 0.8 ? 0.06 : 0.14)) * share;
-      if ((input.parked || (!input.throttle && !input.brake)) && Math.abs(vLong) < 4) drive -= vLong * s.mass * share * (input.parked ? 10 : 2);
+      drive -= vLong * s.mass * (0.012 + mud * 0.14);
+      if ((input.parked || (!input.throttle && !input.brake)) && Math.abs(vLong) < 4) drive -= vLong * s.mass * (input.parked ? 10 : 2);
 
-      const slipLat = -vLat * s.mass * (this.bike ? 0.5 : 0.25) * 9;
+      const slipLat = -vLat * s.mass * 4.5;
       let lat = clamp(slipLat, -maxF, maxF);
       let long = clamp(drive, -maxF, maxF);
       const total = Math.hypot(lat, long);
@@ -132,15 +129,15 @@ export class Vehicle {
       f.copy(wf).multiplyScalar(long).addScaledVector(wr, lat);
       force.add(f);
       // apply tyre force near the centre of mass height to limit body roll and pitch
-      r.addScaledVector(up, -r.dot(up) * (this.bike ? 0.75 : 0.6));
+      r.addScaledVector(up, -r.dot(up) * 0.75);
       torque.add(tmp.crossVectors(r, f));
 
       const speedAbs = pv.length();
-      if (speedAbs > 1.5) world.dig(w.ground.x, w.ground.z, dt * (this.bike ? 0.5 : 1.1) * (0.4 + w.slip));
+      if (speedAbs > 1.5) world.dig(w.ground.x, w.ground.z, dt * 0.5 * (0.4 + w.slip));
     }
 
     // air drag
-    force.addScaledVector(this.vel, -this.vel.length() * (this.bike ? 0.12 : 0.9));
+    force.addScaledVector(this.vel, -this.vel.length() * 0.12);
 
     this.airTime = contacts ? 0 : this.airTime + dt;
 
@@ -157,28 +154,21 @@ export class Vehicle {
     const lean = input.lean || 0;                 // +1 = lean back
 
     if (contacts) {
-      w.y *= Math.exp(-dt * (this.bike ? 2.5 : 1.6));
-      if (this.bike) {
-        // rider balance: roll is held upright, pitch is where the skill is
-        w.z += (-roll * 40 - w.z * 10) * dt;
-        if (lean > 0 && rearContact && input.throttle > 0) {
-          // the rider holds the balance point: servo the pitch rate towards it
-          const rate = clamp((0.82 - pitch) * 4.5, -2.5, 3);
-          w.x = lerp(w.x, -rate, (1 - Math.exp(-dt * 45)) * lean);
-        } else {
-          if (lean < 0) w.x += 4 * dt;
-          if (rearContact && !frontContact) w.x += 5 * dt;
-          w.x *= Math.exp(-dt * 1.5);
-        }
+      w.y *= Math.exp(-dt * 2.5);
+      // rider balance: roll is held upright, pitch is where the skill is
+      w.z += (-roll * 40 - w.z * 10) * dt;
+      if (lean > 0 && rearContact && input.throttle > 0) {
+        // the rider holds the balance point: servo the pitch rate towards it
+        const rate = clamp((0.82 - pitch) * 4.5, -2.5, 3);
+        w.x = lerp(w.x, -rate, (1 - Math.exp(-dt * 45)) * lean);
       } else {
-        w.z += -roll * 3 * dt;
-        w.x *= Math.exp(-dt * 0.8);
-        w.z *= Math.exp(-dt * 1.2);
-        w.x -= lean * 0.6 * dt;
+        if (lean < 0) w.x += 4 * dt;
+        if (rearContact && !frontContact) w.x += 5 * dt;
+        w.x *= Math.exp(-dt * 1.5);
       }
     } else {
       // air control
-      w.x += -lean * (this.bike ? 4.2 : 1.8) * dt;
+      w.x += -lean * 4.2 * dt;
       w.x *= Math.exp(-dt * (lean ? 0.6 : 2.2));
       w.y *= Math.exp(-dt * 3);
       if (!lean) {
@@ -187,11 +177,10 @@ export class Vehicle {
         w.x += (pitch - flight) * 3 * dt * (up.y > 0.4 ? 1 : 0);
       }
       w.z += (-roll * 5 - w.z * 3) * dt * (up.y > 0 ? 1 : 0);
-      if (!this.bike) w.y += -(input.steer || 0) * 1.2 * dt;
     }
 
     // whip: the bike is thrown sideways under the rider and pulled back on release
-    const whipTarget = this.bike && !contacts && this.airTime > 0.12 ? (input.steer || 0) : 0;
+    const whipTarget = !contacts && this.airTime > 0.12 ? (input.steer || 0) : 0;
     this.whip = lerp(this.whip, whipTarget, 1 - Math.exp(-dt * (whipTarget ? 4.5 : 7)));
     this.peakWhip = Math.max(this.peakWhip, Math.abs(this.whip));
 
@@ -205,7 +194,7 @@ export class Vehicle {
     const gy = world.heightAt(this.pos.x, this.pos.z) + s.wheelR * 0.5;
     if (this.pos.y < gy) { this.pos.y = gy; if (this.vel.y < 0) this.vel.y = 0; }
 
-    const targetLean = this.bike && contacts ? clamp(Math.atan((speed * w.y) / G), -0.75, 0.75) : 0;
+    const targetLean = contacts ? clamp(Math.atan((speed * w.y) / G), -0.75, 0.75) : 0;
     this.lean = lerp(this.lean, targetLean, 1 - Math.exp(-dt * 8));
 
     this.score(dt, contacts, rearContact, frontContact, wasAir, pitch);
@@ -234,7 +223,7 @@ export class Vehicle {
       this.peakWhip = 0;
     }
 
-    if (this.bike && rear && !front && pitch > 0.3) this.wheelie += dt;
+    if (rear && !front && pitch > 0.3) this.wheelie += dt;
     else if (front || !contacts) {
       if (this.wheelie > 1) this.events.push({ name: `WHEELIE ${this.wheelie.toFixed(1)}s`, points: Math.round(this.wheelie * 150) });
       this.wheelie = 0;
@@ -242,7 +231,7 @@ export class Vehicle {
 
     up.set(0, 1, 0).applyQuaternion(this.quat);
     const ground = this.pos.y - this.world.heightAt(this.pos.x, this.pos.z);
-    const loopedOut = this.bike && rear && pitch > 1.35;
+    const loopedOut = rear && pitch > 1.35;
     const upsideDown = up.y < 0.15 && ground < this.spec.wheelR + 1.2;
     if (loopedOut || upsideDown) this.crash(loopedOut ? 'looped out' : 'upside down');
   }

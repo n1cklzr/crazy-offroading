@@ -1,4 +1,4 @@
-// Headless check: every vehicle must finish a lap without NaNs or excessive wipeouts.
+// Headless check: every bike must finish a lap without NaNs or excessive wipeouts.
 import { createWorld } from '../src/world.js';
 import { VEHICLES } from '../src/specs.js';
 import { Vehicle } from '../src/vehicle.js';
@@ -28,7 +28,7 @@ for (const [key, spec] of Object.entries(VEHICLES)) {
   console.log(`${ok ? 'ok  ' : 'FAIL'} ${key.padEnd(8)} lap ${t.toFixed(1)}s of ${world.length.toFixed(0)}m, top ${(top * 3.6).toFixed(0)} km/h, jumps ${airs}, wipeouts ${crashes}, ${((travelled / world.length) * 100).toFixed(0)}%`);
 
   // bikes must be able to hold a wheelie
-  if (v.bike) {
+  {
     v.reset(5);
     let best = 0;
     for (let i = 0; i < 120 * 5; i++) {

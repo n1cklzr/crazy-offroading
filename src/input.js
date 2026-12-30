@@ -9,7 +9,7 @@ export function createInput(onAction) {
   const held = new Set(), touch = new Set();
   const actions = { KeyR: 'reset', KeyC: 'camera', KeyM: 'mute', Escape: 'menu', KeyP: 'menu' };
   addEventListener('keydown', (e) => {
-    if (KEYS[e.code]) { held.add(e.code); e.preventDefault(); }
+    if (KEYS[e.code]) { held.add(e.code); if (!e.target.closest?.('button, select')) e.preventDefault(); }
     if (actions[e.code] && !e.repeat) onAction(actions[e.code]);
   });
   addEventListener('keyup', (e) => held.delete(e.code));

@@ -1,6 +1,6 @@
 # Off-Road Beasts
 
-Cinematic mud racing in the browser: monster trucks, two-strokes and electric dirt bikes.
+Cinematic mud racing in the browser: race the Sur-Ron Light Bee X, Hyper Bee X and Ultra Bee HP X. Always landscape: a phone held upright gets the game turned sideways.
 
 ## Play
 
@@ -8,7 +8,7 @@ Cinematic mud racing in the browser: monster trucks, two-strokes and electric di
 npm install
 npm run dev      # play with live reload
 npm run build    # one self-contained dist/index.html you can open directly
-npm test         # headless physics check: every vehicle laps the course
+npm test         # headless physics check: every bike laps the course
 ```
 
 ## Controls
@@ -16,7 +16,7 @@ npm test         # headless physics check: every vehicle laps the course
 | Key | Action |
 | --- | --- |
 | W / S | Gas, brake and reverse |
-| A / D | Steer. Airborne on a bike: whip (let go before landing) |
+| A / D | Steer. Airborne: whip (let go before landing) |
 | Shift or Q | Lean back: wheelie with gas, backflip in the air |
 | E | Lean forward |
 | Space | Boost |
@@ -31,12 +31,22 @@ Gamepads and touch screens work too.
 | `src/renderer.js` | WebGPU renderer (WebGL 2 fallback) and post-processing |
 | `src/settings.js` | Quality presets and the settings screen |
 | `src/world.js` | Track layout, jumps, mud pits, deformable ground |
-| `src/specs.js` | Vehicle tuning |
+| `src/specs.js` | The bikes and their tuning |
 | `src/vehicle.js` | Suspension, tyres, wheelies, air control, tricks, crashes |
 | `src/rivals.js` | AI racers |
-| `src/models.js` | Procedural trucks, bikes and riders |
+| `src/bikes.js` | Unpacks the bike models; the shared mud-covered material |
+| `src/models.js` | Bike rig (wheels, chain, fork, swingarm, shock, levers) and the rider |
+| `src/dirt.js` | The dirt buttons |
 | `src/scenery.js` | Sky, lights, terrain, trees, props |
 | `src/effects.js` | Mud roost, smoke, lens splatter |
-| `src/audio.js` | Synthesised engine and mud sounds |
+| `src/audio.js` | Synthesised motor and mud sounds |
 
-All art and sound is generated in code, so there are no third-party assets. Vehicle names are original.
+Bikes are built by the Blender scripts in `assets/blender`. After changing one, repack it for the game (full and light version):
+
+```
+cd assets/blender
+python export_game.py ultra_bee ../bikes/ultra_bee.bin
+python export_game.py ultra_bee ../bikes/ultra_bee_low.bin --low
+```
+
+All art and sound is generated in code. The lettering font is Anton (SIL Open Font License).

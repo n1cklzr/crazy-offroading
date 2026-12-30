@@ -90,7 +90,7 @@ export function createEffects(scene, lensCanvas) {
   const lens = lensCanvas.getContext('2d');
   const drops = [];
   const mudColors = [new THREE.Color(0x2b1a0b), new THREE.Color(0x3d2712), new THREE.Color(0x1d1107), new THREE.Color(0x4a3018)];
-  const dust = new THREE.Color(0x8a6a4a), smoke = new THREE.Color(0x9aa0b4);
+  const dust = new THREE.Color(0x8a6a4a);
   const R = Math.random;
 
   function splat(strength) {
@@ -134,22 +134,19 @@ export function createEffects(scene, lensCanvas) {
         if (!w.contact) continue;
         const power = Math.min(1.5, w.slip * 1.4 + (speed / 30) * (0.25 + w.mud));
         if (power < 0.12) continue;
-        let want = power * dt * (v.bike ? 90 : 55) * (0.35 + w.mud * 1.4) * quality;
+        let want = power * dt * 90 * (0.35 + w.mud * 1.4) * quality;
         while (want > R()) {
           want--;
           const back = -(2 + R() * (4 + w.slip * 9));
           clods.emit(
             w.ground.x + (R() - 0.5) * 0.5, w.ground.y + 0.15, w.ground.z + (R() - 0.5) * 0.5,
             v.vel.x * 0.45 + fx * back + (R() - 0.5) * 3.5, 1.5 + R() * (3 + power * 4), v.vel.z * 0.45 + fz * back + (R() - 0.5) * 3.5,
-            0.05 + R() * (v.bike ? 0.14 : 0.3) * (0.6 + w.mud), 0.5 + R() * 0.8, mudColors[(R() * 4) | 0]);
+            0.05 + R() * 0.14 * (0.6 + w.mud), 0.5 + R() * 0.8, mudColors[(R() * 4) | 0]);
         }
         if (R() < power * dt * 9 * quality) {
           haze.emit(w.ground.x, w.ground.y + 0.3, w.ground.z, v.vel.x * 0.2, 0.5 + R(), v.vel.z * 0.2, 0.8, 0.9 + R(), dust);
         }
-        if (isPlayer && !w.front && w.mud > 0.35 && speed > 6 && R() < dt * 9 * w.mud * (v.bike ? 0.5 : 1)) splat(0.8 + w.mud);
-      }
-      if (v.spec.sound === 'twostroke' && R() < dt * 16 * quality) {
-        haze.emit(v.pos.x - fx * 0.9, v.pos.y + 0.4, v.pos.z - fz * 0.9, -fx * 2, 0.6, -fz * 2, 0.25, 0.7, smoke);
+        if (isPlayer && !w.front && w.mud > 0.35 && speed > 6 && R() < dt * 9 * w.mud * 0.5) splat(0.8 + w.mud);
       }
     },
     update(dt, heightAt) {

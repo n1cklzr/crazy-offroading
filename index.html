@@ -4,94 +4,98 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
   <title>Off-Road Beasts</title>
-  <meta name="claude:search" content="Off-Road Beasts is a playable 3D mud racing game. Pick a monster truck, trophy truck, two-stroke or electric dirt bike and race five AI riders over jumps and mud pits, with wheelies, whips and flips.">
+  <meta name="claude:search" content="Off-Road Beasts is a playable 3D mud racing game. Ride the Sur-Ron Light Bee X, Hyper Bee X or Ultra Bee HP X against five AI riders over jumps and mud pits, with wheelies, whips and flips.">
 </head>
 <body>
-  <canvas id="view"></canvas>
-  <canvas id="lens"></canvas>
+  <!-- always landscape: on a phone held upright the whole stage is turned sideways -->
+  <div id="stage">
+    <canvas id="view"></canvas>
+    <canvas id="lens"></canvas>
 
-  <div id="hud" hidden>
-    <div id="top">
-      <div><small>POSITION</small><b id="pos">1/6</b></div>
-      <div><small>LAP</small><b id="lap">1/2</b></div>
-      <div><small>TIME</small><b id="time">0:00.00</b></div>
-      <div><small>STYLE</small><b id="score">0</b></div>
-    </div>
-    <canvas id="map" width="160" height="160"></canvas>
-    <button id="pause-button">Pause</button>
-    <div id="live"></div>
-    <div id="feed"></div>
-    <div id="count"></div>
-    <div id="speedo"><span id="speed">0</span><small>KM/H · BOOST</small><div class="bar"><i id="boost"></i></div></div>
-  </div>
-
-  <div id="touch">
-    <button data-touch="left">LEFT</button><button data-touch="right">RIGHT</button>
-    <button data-touch="back">LEAN<br>BACK</button><button data-touch="fwd">LEAN<br>FWD</button>
-    <button data-touch="gas">GAS</button><button data-touch="brake">BRAKE</button><button data-touch="boost">BOOST</button>
-  </div>
-
-  <main id="menu">
-    <header>
-      <p class="kicker">Mud · Jumps · Glory</p>
-      <h1>Off-Road<span>Beasts</span></h1>
-    </header>
-
-    <nav data-panel="home">
-      <button id="go" class="nav main">Race<small id="current-ride"></small></button>
-      <button class="nav" data-go="garage">Garage<small>Pick your beast</small></button>
-      <button class="nav" data-go="settings">Settings<small>Graphics and game</small></button>
-      <button class="nav" data-go="controls">Controls<small>Keys and tricks</small></button>
-    </nav>
-
-    <section data-panel="garage" hidden>
-      <button class="back" data-go="home">← Back</button>
-      <div id="rides"></div>
-      <div id="stats"></div>
-    </section>
-
-    <section data-panel="controls" hidden>
-      <button class="back" data-go="home">← Back</button>
-      <div class="help">
-        <kbd>W S</kbd><span>Gas, brake and reverse</span>
-        <kbd>A D</kbd><span>Steer. In the air on a bike: whip (let go before landing)</span>
-        <kbd>SHIFT</kbd><span>Lean back: wheelie with gas, backflip in the air</span>
-        <kbd>E</kbd><span>Lean forward</span>
-        <kbd>SPACE</kbd><span>Boost</span>
-        <kbd>R</kbd><span>Reset to the track</span>
-        <kbd>C</kbd><span>Change camera</span>
-        <kbd>M</kbd><span>Mute</span>
-        <kbd>P Esc</kbd><span>Pause or go back</span>
+    <div id="hud" hidden>
+      <div id="top">
+        <div><small>POSITION</small><b id="pos">1/6</b></div>
+        <div><small>LAP</small><b id="lap">1/2</b></div>
+        <div><small>TIME</small><b id="time">0:00.00</b></div>
+        <div><small>STYLE</small><b id="score">0</b></div>
       </div>
-    </section>
-
-    <footer><span id="gpu"></span>
-      <p id="gpu-warning" hidden>Your browser is drawing without the graphics card. Turn on hardware acceleration in its settings.</p>
-    </footer>
-  </main>
-
-  <div id="settings" hidden>
-    <div class="panel">
-      <div class="panel-head"><h2>Settings</h2><button id="settings-back">Done</button></div>
-      <div id="options"></div>
+      <canvas id="map" width="160" height="160"></canvas>
+      <button id="pause-button">Pause</button>
+      <div id="live"></div>
+      <div id="feed"></div>
+      <div id="count"></div>
+      <div id="speedo"><span id="speed">0</span><small>KM/H · BOOST</small><div class="bar"><i id="boost"></i></div></div>
     </div>
-  </div>
-  <div id="fps" hidden></div>
 
-  <div id="pause" class="sheet" hidden>
-    <h2>PAUSED</h2>
-    <button id="resume" class="primary">RESUME</button>
-    <button id="restart">Restart race</button>
-    <button id="pause-settings">Settings</button>
-    <button id="quit">Back to garage</button>
+    <div id="touch">
+      <button data-touch="left">LEFT</button><button data-touch="right">RIGHT</button>
+      <button data-touch="back">LEAN<br>BACK</button><button data-touch="fwd">LEAN<br>FWD</button>
+      <button data-touch="gas">GAS</button><button data-touch="brake">BRAKE</button><button data-touch="boost">BOOST</button>
+    </div>
+
+    <main id="menu">
+      <h1>Off-Road <span>Beasts</span></h1>
+      <nav>
+        <button id="go" class="dirt big">Race</button>
+        <button id="open-settings" class="dirt">Settings</button>
+        <button id="open-controls" class="dirt">Controls</button>
+      </nav>
+      <div id="picker">
+        <button id="previous" class="dirt arrow" data-mark="‹" aria-label="Previous bike">Previous bike</button>
+        <div id="ride" aria-live="polite"><h2 id="ride-name"></h2><p id="ride-tag"></p><div id="stats"></div></div>
+        <button id="next" class="dirt arrow" data-mark="›" aria-label="Next bike">Next bike</button>
+      </div>
+    </main>
+
+    <div id="settings" class="cover" hidden>
+      <div class="panel">
+        <div class="panel-head"><h2>Settings</h2><button id="settings-back" class="dirt small">Done</button></div>
+        <div id="options"></div>
+        <p id="gpu"></p>
+        <p id="gpu-warning" hidden>Your browser is drawing without the graphics card. Turn on hardware acceleration in its settings.</p>
+      </div>
+    </div>
+
+    <div id="controls" class="cover" hidden>
+      <div class="panel">
+        <div class="panel-head"><h2>Controls</h2><button id="controls-back" class="dirt small">Done</button></div>
+        <dl class="help keys">
+          <dt>W S</dt><dd>Gas, brake and reverse</dd>
+          <dt>A D</dt><dd>Steer. In the air: whip, and let go before you land</dd>
+          <dt>Shift</dt><dd>Lean back: wheelie with gas, backflip in the air</dd>
+          <dt>E</dt><dd>Lean forward</dd>
+          <dt>Space</dt><dd>Boost</dd>
+          <dt>R</dt><dd>Back to the track</dd>
+          <dt>C</dt><dd>Change camera</dd>
+          <dt>M</dt><dd>Mute</dd>
+          <dt>P or Esc</dt><dd>Pause</dd>
+        </dl>
+        <dl class="help fingers">
+          <dt>Left, Right</dt><dd>Steer. In the air: whip, and let go before you land</dd>
+          <dt>Gas, Brake</dt><dd>Ride. Hold the brake when stopped to reverse</dd>
+          <dt>Lean back</dt><dd>Wheelie with gas, backflip in the air</dd>
+          <dt>Lean fwd</dt><dd>Bring the nose down</dd>
+          <dt>Boost</dt><dd>Extra speed until the bar runs out</dd>
+        </dl>
+      </div>
+    </div>
+    <div id="fps" hidden></div>
+
+    <div id="pause" class="sheet" hidden>
+      <h2>Paused</h2>
+      <button id="resume" class="dirt">Resume</button>
+      <button id="restart" class="dirt">Restart</button>
+      <button id="pause-settings" class="dirt">Settings</button>
+      <button id="quit" class="dirt">Quit</button>
+    </div>
+    <div id="results" class="sheet" hidden>
+      <h2 id="results-title"></h2>
+      <dl id="results-body"></dl>
+      <button id="again" class="dirt">Race again</button>
+      <button id="to-menu" class="dirt">Menu</button>
+    </div>
+    <div id="loading">Loading the mud…</div>
   </div>
-  <div id="results" class="sheet" hidden>
-    <h2 id="results-title"></h2>
-    <dl id="results-body"></dl>
-    <button id="again" class="primary">RACE AGAIN</button>
-    <button id="garage">Back to garage</button>
-  </div>
-  <div id="loading">LOADING THE MUD…</div>
   <script type="module" src="/src/main.js"></script>
 </body>
 </html>

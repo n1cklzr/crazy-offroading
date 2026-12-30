@@ -10,7 +10,10 @@ import { createInput } from './input.js';
 import { createRivals } from './rivals.js';
 import { createRenderer, createPost, describeGPU } from './renderer.js';
 import { createSettings } from './settings.js';
+import { loadBikes } from './bikes.js';
+import { layDirt } from './dirt.js';
 import { clamp, lerp } from './noise.js';
+import '@fontsource/anton/latin-400.css';
 import './style.css';
 
 const LAPS = 2;
@@ -46,8 +49,9 @@ const audio = createAudio();
 
 const post = createPost(renderer, scene, camera);
 
+const stage = $('stage');
 function resize() {
-  const w = innerWidth, h = innerHeight;
+  const w = stage.clientWidth, h = stage.clientHeight;
   renderer.setPixelRatio(Math.min(devicePixelRatio, 2) * opt.scale);
   renderer.setSize(w, h, false);
   camera.aspect = w / h;
@@ -55,7 +59,7 @@ function resize() {
   $('lens').width = w;
   $('lens').height = h;
 }
-addEventListener('resize', resize);
+new ResizeObserver(resize).observe(stage);
 
 function applySettings(key) {
   if (key === 'renderer') { location.reload(); return; }
@@ -75,32 +79,46 @@ function applySettings(key) {
 
 // ---------- game state ----------
 const state = {
-  mode: 'menu', key: 'smoker', time: 0, countdown: 0, score: 0, total: 0, s: 0, camMode: 0,
+  mode: 'menu', key: 'light', time: 0, countdown: 0, score: 0, total: 0, s: 0, camMode: 0,
   crashTimer: 0, offTimer: 0, place: 1, lastBeep: 4, bestLap: 0, lapStart: 0, lap: 1, shake: 0,
 };
 let player, model, rivals = [], ragdoll = null;
+const models = {}; // built the first time each bike is picked
 
 function choose(key) {
   const spec = VEHICLES[key];
-  state.key = key;
   restoreRider();
   if (model) scene.remove(model.root);
-  for (const r of rivals) scene.remove(r.model.root);
-  model = makeVehicle(spec);
+  state.key = key;
+  model = models[key] ??= makeVehicle(spec);
   scene.add(model.root);
   player = new Vehicle(spec, world);
-  rivals = createRivals(scene, world, spec);
+  for (const r of rivals) r.spec.top = spec.top;
   gridUp();
   showRivals(state.mode !== 'menu');
+  model.rider.visible = state.mode !== 'menu';
   audio.setEngine(spec.sound);
-  for (const b of document.querySelectorAll('.ride')) b.setAttribute('aria-pressed', b.dataset.key === key);
-  $('stats').innerHTML = Object.entries(spec.stats)
-    .map(([n, v]) => `<div class="stat"><span>${n}</span><i style="--v:${v * 10}%"></i></div>`).join('');
+  $('ride-name').textContent = spec.name;
+  $('ride-tag').textContent = spec.tag;
+  $('stats').innerHTML = Object.entries(spec.stats).map(([n, v]) => `<div class="stat">${n}<i style="--v:${v * 10}%"></i></div>`).join('');
+}
+function cycle(step) {
+  const keys = Object.keys(VEHICLES);
+  audio.start();
+  choose(keys[(keys.indexOf(state.key) + step + keys.length) % keys.length]);
 }
 
 const showRivals = (on) => rivals.forEach((r) => (r.model.root.visible = on));
 
+/** A tight shadow around the parked bike in the menu, a wide one for the race. */
+function shadowReach(metres) {
+  Object.assign(sun.shadow.camera, { left: -metres, right: metres, top: metres, bottom: -metres });
+  sun.shadow.camera.updateProjectionMatrix();
+}
+
 function gridUp() {
+  shadowReach(state.mode === 'menu' ? 5 : 40);
+
   restoreRider();
   player.reset(world.wrap(-13), 0);
   state.s = world.wrap(-13);
@@ -108,20 +126,31 @@ function gridUp() {
   for (const r of rivals) r.reset();
   // settle onto the suspension before anyone sees it
   for (let i = 0; i < 240; i++) player.step(STEP, { throttle: 0, brake: 1, steer: 0, lean: 0, parked: true });
-    player.vel.set(0, player.vel.y, 0);
+  player.vel.set(0, player.vel.y, 0);
   player.events.length = 0;
   player.airTime = 0;
   model.dirty(0);
   syncModel(model, player);
 }
 
+/** Phones go full screen and stay sideways where the browser allows it; elsewhere the stage turns itself. */
+function goLandscape() {
+  if (!touch) return;
+  const lock = () => screen.orientation?.lock?.('landscape')?.catch(() => {});
+  const full = !document.fullscreenElement && document.documentElement.requestFullscreen?.();
+  if (full) full.then(lock, () => {}); else lock();
+}
+
 function start() {
+  goLandscape();
+  state.mode = 'countdown';
   audio.start();
   audio.setEngine(VEHICLES[state.key].sound);
   terrain.reset();
   effects.clear();
   gridUp();
   showRivals(true);
+  model.rider.visible = true;
   Object.assign(state, { mode: 'countdown', countdown: 3.4, time: 0, score: 0, lap: 1, lapStart: 0, bestLap: 0, crashTimer: 0, offTimer: 0, place: 1, lastBeep: 4 });
   $('menu').hidden = $('results').hidden = $('pause').hidden = $('settings').hidden = true;
   $('hud').hidden = false;
@@ -130,19 +159,15 @@ function start() {
   snapCamera();
 }
 
-function showPanel(name) {
-  for (const el of document.querySelectorAll('[data-panel]')) el.hidden = el.dataset.panel !== name;
-  $('menu').dataset.open = name;
-  document.querySelector(`[data-panel="${name}"] button, [data-panel="${name}"] select`)?.focus({ preventScroll: true });
-}
 // the settings screen is reachable from the menu and from the pause sheet
 function openSettings() { $('settings').hidden = false; $(state.mode === 'menu' ? 'menu' : 'pause').hidden = true; }
+function closeControls() { $('controls').hidden = true; $('menu').hidden = false; $('open-controls').focus({ preventScroll: true }); }
 function closeSettings() { $('settings').hidden = true; $(state.mode === 'menu' ? 'menu' : 'pause').hidden = false; }
 
 function toMenu() {
   state.mode = 'menu';
-  showPanel('home');
   showRivals(false);
+  model.rider.visible = false;
   $('menu').hidden = false;
   $('hud').hidden = $('results').hidden = $('pause').hidden = true;
   audio.silence();
@@ -170,7 +195,7 @@ function throwRider() {
 function restoreRider() {
   if (!ragdoll || !model?.rider) return;
   model.body.add(model.rider);
-  model.rider.position.set(0, 0.04, -0.02);
+  model.rider.position.set(0, 0, 0);
   model.rider.rotation.set(0, 0, 0);
   ragdoll = null;
 }
@@ -189,8 +214,9 @@ const input = createInput((action) => {
   else if (action === 'camera') state.camMode = (state.camMode + 1) % 3;
   else if (action === 'mute') audio.toggleMute();
   else if (action === 'menu') {
-    if (state.mode === 'menu') showPanel('home');
-    else if (!$('settings').hidden) closeSettings();
+    if (!$('settings').hidden) closeSettings();
+    else if (!$('controls').hidden) closeControls();
+    else if (state.mode === 'menu') return;
     else togglePause();
   }
 });
@@ -200,6 +226,7 @@ function togglePause() {
     state.resume = state.mode;
     state.mode = 'paused';
     $('pause').hidden = false;
+    $('count').textContent = '';
     audio.silence();
   } else if (state.mode === 'paused') {
     state.mode = state.resume;
@@ -221,7 +248,7 @@ function paintRuts(v, slot) {
 }
 
 function collide() {
-  const radius = player.bike ? 0.9 : 2.4;
+  const radius = 0.9;
   for (const r of rivals) {
     const dx = player.pos.x - r.pos.x, dz = player.pos.z - r.pos.z, d = Math.hypot(dx, dz);
     if (d > radius * 2 || d < 0.01 || Math.abs(player.pos.y - r.pos.y) > 1.8) continue;
@@ -317,25 +344,25 @@ function updateCamera(dt, snap) {
   const spec = player.spec;
   if (state.mode === 'menu') {
     const a = performance.now() * 0.00012 + 0.7;
-    const d = player.bike ? 4.4 : 10;
-    want.set(player.pos.x + Math.sin(a) * d, player.pos.y + (player.bike ? 0.9 : 2.2), player.pos.z + Math.cos(a) * d);
+    const d = 1.35 + spec.base * 1.35;
+    want.set(player.pos.x + Math.sin(a) * d, player.pos.y + 0.75, player.pos.z + Math.cos(a) * d);
     camPos.copy(want);
     camLook.copy(player.pos);
-    camLook.y += player.bike ? 0.4 : 0.6;
+    camLook.y += 0.2;
   } else {
     dir.set(0, 0, 1).applyQuaternion(player.quat);
     if (player.vel.lengthSq() > 16 && player.speed > 0) dir.lerp(want.copy(player.vel).normalize(), 0.65);
     dir.y = 0;
     if (dir.lengthSq() > 0.01 && !player.crashed) heading.lerp(dir.normalize(), snap ? 1 : 1 - Math.exp(-dt * 4)).normalize();
     const cine = state.camMode === 2;
-    const dist = (player.bike ? [4.6, 3, 9] : [10, 7.5, 17])[state.camMode];
-    const height = (player.bike ? [1.7, 1.35, 1.1] : [3.8, 3, 1.8])[state.camMode];
+    const dist = [3.9, 2.7, 8][state.camMode];
+    const height = [1.6, 1.3, 1.1][state.camMode];
     want.copy(player.pos).addScaledVector(heading, -dist);
     if (cine) want.addScaledVector(dir.set(-heading.z, 0, heading.x), dist * 0.75);
     want.y = Math.max(want.y + height, world.heightAt(want.x, want.z) + 0.8);
     camPos.lerp(want, snap ? 1 : 1 - Math.exp(-dt * 9));
-    want.copy(player.pos).addScaledVector(heading, player.bike ? 2 : 3);
-    want.y += player.bike ? 0.8 : spec.wheelR + 0.4;
+    want.copy(player.pos).addScaledVector(heading, 2);
+    want.y += 0.75;
     camLook.lerp(want, snap ? 1 : 1 - Math.exp(-dt * 14));
   }
   camera.position.copy(camPos);
@@ -345,10 +372,9 @@ function updateCamera(dt, snap) {
   camera.position.y += (Math.random() - 0.5) * rough;
   camera.lookAt(camLook);
   const fast = clamp(Math.abs(player.speed) / spec.top, 0, 1.3);
-  const narrow = camera.aspect < 1 ? 14 : 0;
-  camera.fov = lerp(camera.fov, (state.mode === 'menu' ? 46 : 60 + fast * 16) + narrow, snap ? 1 : 1 - Math.exp(-dt * 4));
-  // keep the menu vehicle clear of the panel on wide screens
-  if (state.mode === 'menu' && camera.aspect > 1.2) camera.setViewOffset(innerWidth, innerHeight, -innerWidth * 0.17, 0, innerWidth, innerHeight);
+  camera.fov = lerp(camera.fov, state.mode === 'menu' ? 42 : 60 + fast * 16, snap ? 1 : 1 - Math.exp(-dt * 4));
+  // the menu keeps the bike clear of the buttons
+  if (state.mode === 'menu') camera.setViewOffset(stage.clientWidth, stage.clientHeight, -stage.clientWidth * 0.16, stage.clientHeight * 0.1, stage.clientWidth, stage.clientHeight);
   else camera.clearViewOffset();
   camera.updateProjectionMatrix();
   effects.setFov(camera.fov);
@@ -423,7 +449,8 @@ function frame(now) {
     handleEvents();
     syncModel(model, player);
     for (const r of rivals) {
-      syncModel(r.model, r);
+      if (!r.model.root.visible) continue;
+      syncModel(r.model, r, r.pos.distanceToSquared(camPos) < 400);
       if (state.mode === 'race' || state.mode === 'finished') {
         effects.fromVehicle(r, dt, false, 0.45 * opt.particles);
         if (r.pos.distanceToSquared(camPos) < 3600) paintRuts(r, 1 + rivals.indexOf(r));
@@ -464,26 +491,24 @@ function frame(now) {
 }
 
 // ---------- menu wiring ----------
-for (const [key, spec] of Object.entries(VEHICLES)) {
-  const b = document.createElement('button');
-  b.className = 'ride';
-  b.dataset.key = key;
-  b.innerHTML = `<b>${spec.name}</b><small>${spec.tag}</small>`;
-  b.addEventListener('click', () => { audio.start(); choose(key); refreshRide(); });
-  $('rides').append(b);
-}
 $('go').addEventListener('click', start);
 $('again').addEventListener('click', start);
-$('garage').addEventListener('click', toMenu);
+$('to-menu').addEventListener('click', toMenu);
 $('quit').addEventListener('click', toMenu);
 $('resume').addEventListener('click', togglePause);
 $('restart').addEventListener('click', start);
-for (const b of document.querySelectorAll('[data-go]')) {
-  b.addEventListener('click', () => (b.dataset.go === 'settings' ? openSettings() : showPanel(b.dataset.go)));
-}
+$('previous').addEventListener('click', () => cycle(-1));
+$('next').addEventListener('click', () => cycle(1));
+$('open-settings').addEventListener('click', openSettings);
+$('open-controls').addEventListener('click', () => { $('menu').hidden = true; $('controls').hidden = false; $('controls-back').focus({ preventScroll: true }); });
+$('controls-back').addEventListener('click', closeControls);
+addEventListener('keydown', (e) => {
+  if ($('menu').hidden) return;
+  if (e.code === 'ArrowLeft') cycle(-1);
+  if (e.code === 'ArrowRight') cycle(1);
+});
 $('pause-settings').addEventListener('click', openSettings);
 $('settings-back').addEventListener('click', closeSettings);
-const refreshRide = () => ($('current-ride').textContent = VEHICLES[state.key].name);
 settings.mount($('options'), applySettings);
 $('gpu').textContent = `${gpu.api}${gpu.name ? ' · ' + gpu.name : ''}`;
 $('gpu-warning').hidden = !gpu.software;
@@ -494,14 +519,15 @@ applySettings();
 // a new published version reloads the page: remember which ride was picked
 const hot = window.claude?.hot;
 hot?.snapshot?.(() => ({ key: state.key }));
+await Promise.all([loadBikes(), document.fonts.load('400 32px Anton')]);
+layDirt();
+rivals = createRivals(scene, world);
 function boot(data) {
-  choose(VEHICLES[data?.key] ? data.key : 'smoker');
-  refreshRide();
-  showPanel('home');
+  choose(VEHICLES[data?.key] ? data.key : 'light');
   snapCamera();
   renderer.setAnimationLoop(frame);
   $('loading').remove();
 }
 if (hot?.ready) hot.ready(boot);
 else boot(hot?.data);
-window.__game = { state, world, renderer, start, choose, recover, snapCamera, get player() { return player; } };
+window.__game = { state, world, renderer, camera, start, choose, recover, get model() { return model; }, get rivals() { return rivals; }, snapCamera, get player() { return player; } };
