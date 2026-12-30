@@ -1,6 +1,7 @@
 """Shared modelling and rendering helpers for the bikes. Axes: X forward, Y left, Z up, metres."""
 import math
 import bpy
+import bmesh
 from mathutils import Vector, Matrix
 
 MATS = {}
@@ -11,7 +12,7 @@ def reset():
     MATS.clear()
 
 
-def mat(name, color, rough=0.4, metal=0.0, coat=0.0, emit=None, strength=0.0):
+def mat(name, color, rough=0.4, metal=0.0, coat=0.0, emit=None, strength=0.0, grain=0.0, grain_size=900):
     if name in MATS:
         return MATS[name]
     m = bpy.data.materials.new(name)
@@ -25,6 +26,14 @@ def mat(name, color, rough=0.4, metal=0.0, coat=0.0, emit=None, strength=0.0):
     if emit:
         b.inputs['Emission Color'].default_value = [((c / 255) ** 2.2) for c in emit] + [1]
         b.inputs['Emission Strength'].default_value = strength
+    if grain:  # fine moulded or cast surface texture
+        nt = m.node_tree
+        noise, bump, co = (nt.nodes.new('ShaderNode' + t) for t in ('TexNoise', 'Bump', 'TexCoord'))
+        noise.inputs['Scale'].default_value = grain_size
+        bump.inputs['Strength'].default_value, bump.inputs['Distance'].default_value = grain, 0.0006
+        nt.links.new(co.outputs['Object'], noise.inputs['Vector'])
+        nt.links.new(noise.outputs['Fac'], bump.inputs['Height'])
+        nt.links.new(bump.outputs['Normal'], b.inputs['Normal'])
     MATS[name] = m
     return m
 
@@ -152,6 +161,98 @@ def text(body, location, size, material, rot=(math.pi / 2, 0, math.pi), extrude=
     return ob
 
 
+def decals(polys, y, material, thick=0.0008):
+    """Flat artwork: (outline, holes) polygons in (x, z), lying on the plane at y."""
+    for outline, holes in polys:
+        plate('decal', outline, y, thick, material, holes=holes, bevel=0)
+
+
+def to_mesh(ob):
+    """Replaces a curve object with an editable mesh in world space."""
+    bpy.context.view_layer.update()
+    me = bpy.data.meshes.new_from_object(ob.evaluated_get(bpy.context.evaluated_depsgraph_get()))
+    me.transform(ob.matrix_world)
+    new = link(bpy.data.objects.new(ob.name, me))
+    bpy.data.objects.remove(ob)
+    return new
+
+
+def warp(ob, fn, cuts=()):
+    """Moves every vertex through fn, after slicing at the given x positions so faces can bend."""
+    ob = to_mesh(ob)
+    bm = bmesh.new()
+    bm.from_mesh(ob.data)
+    for x in cuts:
+        bmesh.ops.bisect_plane(bm, geom=bm.verts[:] + bm.edges[:] + bm.faces[:], plane_co=(x, 0, 0), plane_no=(1, 0, 0))
+    for v in bm.verts:
+        v.co = fn(v.co)
+    bm.to_mesh(ob.data)
+    bm.free()
+    for p in ob.data.polygons:
+        p.use_smooth = True
+    ob.data.set_sharp_from_angle(angle=math.radians(35))
+    return ob
+
+
+def lathe(name, a, direction, profile, material, sides=40, bevel=0.0, caps=True):
+    """Revolves (distance, radius) pairs about the line from a."""
+    a, d = Vector(a), Vector(direction).normalized()
+    rot = d.to_track_quat('Z', 'Y').to_matrix()
+    verts = [a + rot @ Vector((math.cos(i / sides * math.tau) * r, math.sin(i / sides * math.tau) * r, t))
+             for t, r in profile for i in range(sides)]
+    faces = [(s * sides + i, s * sides + (i + 1) % sides, (s + 1) * sides + (i + 1) % sides, (s + 1) * sides + i)
+             for s in range(len(profile) - 1) for i in range(sides)]
+    if caps:
+        faces += [tuple(range(sides - 1, -1, -1)), tuple((len(profile) - 1) * sides + i for i in range(sides))]
+    return mesh(name, verts, faces, material, bevel=bevel)
+
+
+def obox(name, center, axes, size, material, bevel=0.004):
+    """A box on arbitrary axes (three unit vectors)."""
+    c = Vector(center)
+    ax = [Vector(a).normalized() * s / 2 for a, s in zip(axes, size)]
+    verts = [c + ax[0] * x + ax[1] * y + ax[2] * z for x in (-1, 1) for y in (-1, 1) for z in (-1, 1)]
+    faces = [(0, 1, 3, 2), (4, 6, 7, 5), (0, 4, 5, 1), (2, 3, 7, 6), (0, 2, 6, 4), (1, 5, 7, 3)]
+    if ax[0].cross(ax[1]).dot(ax[2]) < 0:
+        faces = [f[::-1] for f in faces]
+    return mesh(name, verts, faces, material, bevel=bevel)
+
+
+def sweep(name, stations, material, up=(0, 0, 1), n=12):
+    """An oval bar through (point, width, height) stations."""
+    pts = [Vector(s[0]) for s in stations]
+    rings = []
+    for i, (_, w, h) in enumerate(stations):
+        t = (pts[min(i + 1, len(pts) - 1)] - pts[max(i - 1, 0)]).normalized()
+        side = t.cross(Vector(up)).normalized()
+        top = side.cross(t)
+        rings.append([pts[i] + side * math.cos(j / n * math.tau) * w / 2 + top * math.sin(j / n * math.tau) * h / 2 for j in range(n)])
+    return loft(name, rings, material, subsurf=1)
+
+
+def rounded(pts, r=0.03, n=6):
+    """Rounds the corners of a polyline, as a tube bender would."""
+    v = [Vector(p) for p in pts]
+    out = [v[0]]
+    for a, b, c in zip(v, v[1:], v[2:]):
+        p, q = b + (a - b).normalized() * min(r, (a - b).length * 0.45), b + (c - b).normalized() * min(r, (c - b).length * 0.45)
+        out += [p.lerp(b, t).lerp(b.lerp(q, t), t) for t in (i / n for i in range(n + 1))]
+    return [tuple(p) for p in out + [v[-1]]]
+
+
+def weld(pts, width, material, pitch=0.004):
+    """A stacked-dimes weld bead along a polyline."""
+    v = [Vector(p) for p in pts]
+    path = []
+    for a, b in zip(v, v[1:]):
+        steps = max(2, int((b - a).length / (pitch / 4)))
+        path += [a.lerp(b, i / steps) for i in range(steps)]
+    ob = tube('weld', path, width, material, res=4)
+    for i, p in enumerate(ob.data.splines[0].points):
+        p.radius = 0.72 + 0.28 * abs(math.sin(i / 4 * math.pi))
+    return ob
+
+
 # ---------- wheels ----------
 def wheel(x, z, *, radius, width, rim_radius, spokes=32, tyre_mat, rim_mat, spoke_mat, hub_mat, hub_width=0.11):
     prof_r = radius - 0.014  # carcass under the knobs
@@ -221,40 +322,43 @@ def wheel(x, z, *, radius, width, rim_radius, spokes=32, tyre_mat, rim_mat, spok
         tube('nipple', [tuple(q), p1], 0.0033, rim_mat, res=3)
 
 
-def disc(name, x, z, y, outer, inner, material, teeth=0, slots=10, thick=0.004):
-    """Brake rotor (wavy edge) or sprocket (toothed) with cut-outs."""
-    pts = []
+def disc(name, x, z, y, outer, inner, material, teeth=0, arms=8, thick=0.004, sweep_angle=0.5):
+    """Brake rotor (wavy slotted ring on swept arms) or sprocket (toothed)."""
+    at = lambda a, r: (x + math.cos(a) * r, z + math.sin(a) * r)
+    pts, holes = [], []
     if teeth:
         for i in range(teeth * 4):
-            a = i / (teeth * 4) * math.tau
-            r = outer + (0.0035 if i % 4 in (1, 2) else -0.0045)
-            pts.append((x + math.cos(a) * r, z + math.sin(a) * r))
+            pts.append(at(i / (teeth * 4) * math.tau, outer + (0.0035 if i % 4 in (1, 2) else -0.0045)))
     else:
-        for i in range(160):
-            a = i / 160 * math.tau
-            r = outer + 0.0035 * math.cos(a * 16)
-            pts.append((x + math.cos(a) * r, z + math.sin(a) * r))
-    holes = []
-    mid, depth = (outer + inner) / 2, (outer - inner) * 0.5
-    for k in range(slots):
-        a0 = k / slots * math.tau
-        span = math.tau / slots * 0.62
-        ring = [(a0 + span * j / 6, mid + depth * 0.45 - 0.004) for j in range(7)]
-        ring += [(a0 + span * (6 - j) / 6 + 0.16, mid - depth * 0.55) for j in range(7)]
-        holes.append([(x + math.cos(a) * r, z + math.sin(a) * r) for a, r in ring])
-    holes.append([(x + math.cos(i / 24 * math.tau) * 0.028, z + math.sin(i / 24 * math.tau) * 0.028) for i in range(24)])
-    plate(name, pts, y, thick, material, holes=holes, bevel=0.001)
+        for i in range(192):
+            a = i / 192 * math.tau
+            pts.append(at(a, outer + 0.0022 * math.cos(a * 16)))
+        for k in range(48):
+            a, r, w = k / 48 * math.tau, outer - 0.011 + (0.0025 if k % 2 else -0.0025), 0.0016
+            holes.append([at(a + 0.05 * t + n / r, r + 0.0045 * t) for t, n in ((-1, -w), (-0.6, -w * 1.3), (1, -w), (1, w), (0.6, w * 1.3), (-1, w))])
+    ring = outer - (0.016 if teeth else 0.021)
+    for k in range(arms):
+        a0, gap = k / arms * math.tau, math.tau / arms
+        edge = lambda r: sweep_angle * ((r - inner) / (ring - inner)) ** 1.3
+        rs = [inner + (ring - inner) * t / 6 for t in range(7)]
+        lead = [at(a0 + 0.004 / r + edge(r), r) for r in rs]
+        trail = [at(a0 + gap - 0.005 / r + edge(r), r) for r in reversed(rs)]
+        top = [at(a0 + 0.004 / ring + edge(ring) + (gap - 0.009 / ring) * t / 6, ring) for t in range(1, 6)]
+        holes.append(lead + top + trail)
+    holes.append([at(i / 24 * math.tau, 0.028) for i in range(24)])
+    plate(name, pts, y, thick, material, holes=holes, bevel=0.0006)
     for k in range(6):
-        a = k / 6 * math.tau
-        cyl('bolt', (x + math.cos(a) * 0.04, y - thick, z + math.sin(a) * 0.04),
-            (x + math.cos(a) * 0.04, y + thick + 0.003, z + math.sin(a) * 0.04), 0.0055, mat('bolt', (60, 60, 64), 0.3, 1))
+        px, pz = at(k / 6 * math.tau, 0.038)
+        cyl('bolt', (px, y - thick, pz), (px, y + thick, pz), 0.0045, mat('bolt', (60, 60, 64), 0.3, 1))
 
 
-def bolt(p, y, side, r=0.011):
+def bolt(p, y, side, r=0.009, material=None):
+    """A socket-head bolt on a washer, facing out from the plane at y."""
     x, z = p
-    m = mat('steel', (170, 172, 176), 0.25, 1)
-    cyl('washer', (x, y, z), (x, y + side * 0.004, z), r * 1.35, mat('black_alu', (22, 22, 24), 0.35, 0.8))
-    cyl('bolt', (x, y, z), (x, y + side * 0.009, z), r, m, sides=6, bevel=0.0012)
+    m = material or mat('steel', (170, 172, 176), 0.25, 1)
+    lathe('washer', (x, y - side * 0.002, z), (0, side, 0), [(0, r * 1.4), (0.0035, r * 1.4), (0.0042, r * 1.3)], m, sides=28)
+    lathe('head', (x, y + side * 0.002, z), (0, side, 0), [(0, r), (0.005, r), (0.0068, r * 0.8), (0.007, r * 0.55), (0.0035, r * 0.5)], m, sides=28)
+    cyl('socket', (x, y + side * 0.005, z), (x, y + side * 0.0057, z), r * 0.48, mat('dark', (12, 12, 13), 0.6), sides=6, bevel=0)
 
 
 def coil(a, b, radius, wire, turns, material):
@@ -274,12 +378,12 @@ def studio(samples=72):
     sc.render.engine = 'CYCLES'
     sc.cycles.samples = samples
     sc.cycles.use_denoising = True
-    sc.view_settings.view_transform = 'AgX'
-    sc.view_settings.look = 'AgX - Medium High Contrast'
+    sc.view_settings.view_transform = 'Khronos PBR Neutral'
+    sc.view_settings.look = 'None'
     world = bpy.data.worlds.new('w')
     world.use_nodes = True
     bg = world.node_tree.nodes['Background']
-    bg.inputs['Color'].default_value = (0.55, 0.57, 0.6, 1)
+    bg.inputs['Color'].default_value = (0.6, 0.61, 0.63, 1)
     bg.inputs['Strength'].default_value = 0.8
     sc.world = world
     floor = mat('floor', (170, 171, 174), 0.55)
@@ -291,16 +395,19 @@ def studio(samples=72):
     faces = [(s * n + i, s * n + i + 1, ((s + 1) % seg) * n + i + 1, ((s + 1) % seg) * n + i) for s in range(seg) for i in range(n - 1)]
     mesh('floor', verts, faces, floor)
     mesh('centre', [(math.cos(i / seg * math.tau) * 0.011, math.sin(i / seg * math.tau) * 0.011, 0) for i in range(seg)], [tuple(range(seg))], floor, smooth=False)
-    for loc, energy, size in (((1.8, 2.2, 2.6), 90, 1.6), ((-2.4, 1.2, 1.7), 45, 1.2), ((-0.6, -2.4, 2.2), 70, 1.0), ((0.4, 0.3, 3.0), 30, 2.5)):
+    # long softboxes: one overhead, one low down each side, and a kicker from behind
+    for loc, energy, size, long in (((0.2, 0.0, 2.7), 75, 0.9, 2.6), ((0.5, 2.6, 1.5), 85, 0.7, 2.8), ((0.3, -2.6, 1.6), 80, 0.7, 2.8),
+                                    ((2.9, 0.9, 1.5), 40, 0.9, 1.4), ((-2.7, 0.6, 1.7), 60, 0.8, 1.6)):
         li = bpy.data.lights.new('area', 'AREA')
-        li.energy, li.size = energy, size
+        li.shape = 'RECTANGLE'
+        li.energy, li.size, li.size_y = energy, long, size
         ob = bpy.data.objects.new('area', li)
         sc.collection.objects.link(ob)
         ob.location = loc
         ob.rotation_euler = (Vector((0, 0, 0.5)) - Vector(loc)).to_track_quat('-Z', 'Y').to_euler()
 
 
-def shoot(path, position, target=(0, 0, 0.56), lens=70, ortho=0.0, res=(1600, 1067)):
+def shoot(path, position, target=(0, 0, 0.56), lens=70, ortho=0.0, res=(1600, 1067), scale=100):
     sc = bpy.context.scene
     cam = bpy.data.cameras.new('cam')
     cam.lens = lens
@@ -312,5 +419,6 @@ def shoot(path, position, target=(0, 0, 0.56), lens=70, ortho=0.0, res=(1600, 10
     ob.rotation_euler = (Vector(target) - Vector(position)).to_track_quat('-Z', 'Y').to_euler()
     sc.camera = ob
     sc.render.resolution_x, sc.render.resolution_y = res
+    sc.render.resolution_percentage = scale
     sc.render.filepath = path
     bpy.ops.render.render(write_still=True)
