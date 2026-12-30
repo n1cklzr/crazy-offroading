@@ -253,12 +253,48 @@ def weld(pts, width, material, pitch=0.004):
     return ob
 
 
+def stamp(polys, origin, u, v, scale, material, thick=0.0008):
+    """Flat artwork on any plane: u is the reading direction, v is up the letters."""
+    u, v, o = Vector(u).normalized(), Vector(v).normalized(), Vector(origin)
+    n = u.cross(v)
+    m = Matrix((u, v, n)).transposed().to_4x4()
+    m.translation = o
+    for outline, holes in polys:
+        ob = plate('stamp', [(a * scale, b * scale) for a, b in outline], 0, thick, material, holes=[[(a * scale, b * scale) for a, b in h] for h in holes], bevel=0)
+        ob.matrix_world = m
+
+
+def sidewall(polys, cx, cz, angle, s, material, *, radius, width, rim_radius, height=0.0085):
+    """Lettering bent around a tyre between the rim and the shoulder knobs; angle is clockwise from the top seen from the left."""
+    tall = radius - 0.014 - rim_radius
+    half = width / 2
+    prof = [(rim_radius, half * 0.72), (rim_radius + tall * 0.3, half * 0.98), (radius - 0.014 - min(0.035, tall * 0.62), half * 1.02), (radius - 0.022, half * 0.86)]
+    k_ = height / 5
+    r0 = rim_radius + tall * 0.27
+
+    def face(r):
+        for (ra, ya), (rb, yb) in zip(prof, prof[1:]):
+            if r <= rb and rb > ra:
+                return ya + (yb - ya) * max(0, r - ra) / (rb - ra)
+        return prof[-1][1]
+
+    for o, hs in polys:
+        f = lambda pts: [(-s * a * k_, b * k_) for a, b in pts]
+        ob = plate('tyre_mark', f(o), 0, 0.0008, material, holes=[f(h) for h in hs], bevel=0)
+
+        def bend(c):
+            r, a = r0 + c.z, math.radians(90 + angle) - c.x / r0
+            return Vector((cx + math.cos(a) * r, s * (face(r) + 0.0012) + c.y, cz + math.sin(a) * r))
+        warp(ob, bend)
+
+
 # ---------- wheels ----------
-def wheel(x, z, *, radius, width, rim_radius, spokes=32, tyre_mat, rim_mat, spoke_mat, hub_mat, hub_width=0.11):
+def wheel(x, z, *, radius, width, rim_radius, spokes=32, tyre_mat, rim_mat, spoke_mat, hub_mat, hub_width=0.11, knobs=36, flange=0.047):
     prof_r = radius - 0.014  # carcass under the knobs
     half = width / 2
+    tall = prof_r - rim_radius
     # tyre carcass, revolved profile
-    profile = [(half * 0.72, rim_radius), (half * 0.98, rim_radius + 0.018), (half * 1.02, prof_r - 0.035),
+    profile = [(half * 0.72, rim_radius), (half * 0.98, rim_radius + tall * 0.3), (half * 1.02, prof_r - min(0.035, tall * 0.62)),
                (half * 0.86, prof_r - 0.008), (half * 0.45, prof_r), (0, prof_r + 0.002)]
     profile += [(-y, r) for y, r in profile[-2::-1]]
     seg = 96
@@ -287,13 +323,13 @@ def wheel(x, z, *, radius, width, rim_radius, spokes=32, tyre_mat, rim_mat, spok
         for f in ((0, 1, 2, 3), (7, 6, 5, 4), (0, 4, 5, 1), (1, 5, 6, 2), (2, 6, 7, 3), (3, 7, 4, 0)):
             kf.append(tuple(base + i for i in f))
 
-    count = 36
+    count = knobs
     for i in range(count):
         a = i / count * math.tau
         knob(a, (0.009 if i % 2 else -0.009), prof_r, 0.022, width * 0.34, 0.014, 0)
         for s in (-1, 1):
             knob(a + math.tau / count * 0.5, s * half * 0.66, prof_r - 0.006, 0.026, width * 0.2, 0.013, s * 0.55)
-            knob(a, s * half * 0.93, prof_r - 0.029, 0.024, width * 0.15, 0.009, s * 1.15)
+            knob(a, s * half * 0.93, prof_r - min(0.029, tall * 0.55), 0.024, width * 0.15, 0.009, s * 1.15)
     mesh('knobs', kv, kf, tyre_mat, smooth=False, bevel=0.0018)
 
     # rim: a hollow section revolved
@@ -309,13 +345,13 @@ def wheel(x, z, *, radius, width, rim_radius, spokes=32, tyre_mat, rim_mat, spok
     hw = hub_width / 2
     cyl('hub', (x, -hw, z), (x, hw, z), 0.028, hub_mat)
     for s in (-1, 1):
-        cyl('flange', (x, s * hw * 0.72, z), (x, s * hw, z), 0.047, hub_mat)
+        cyl('flange', (x, s * hw * 0.72, z), (x, s * hw, z), flange, hub_mat)
     cyl('axle', (x, -hw - 0.04, z), (x, hw + 0.04, z), 0.012, spoke_mat)
     for i in range(spokes):
         side = 1 if i % 2 else -1
         a = i / spokes * math.tau
         lace = 0.95 if (i // 2) % 2 else -0.95
-        p0 = (x + math.cos(a + lace) * 0.041, side * hw * 0.88, z + math.sin(a + lace) * 0.041)
+        p0 = (x + math.cos(a + lace) * (flange - 0.006), side * hw * 0.88, z + math.sin(a + lace) * (flange - 0.006))
         p1 = (x + math.cos(a) * (rim_radius - 0.026), side * 0.006, z + math.sin(a) * (rim_radius - 0.026))
         tube('spoke', [p0, p1], 0.0019, spoke_mat, res=3)
         q = Vector(p1) - (Vector(p1) - Vector(p0)).normalized() * 0.022
@@ -336,7 +372,7 @@ def disc(name, x, z, y, outer, inner, material, teeth=0, arms=8, thick=0.004, sw
         for k in range(48):
             a, r, w = k / 48 * math.tau, outer - 0.011 + (0.0025 if k % 2 else -0.0025), 0.0016
             holes.append([at(a + 0.05 * t + n / r, r + 0.0045 * t) for t, n in ((-1, -w), (-0.6, -w * 1.3), (1, -w), (1, w), (0.6, w * 1.3), (-1, w))])
-    ring = outer - (0.016 if teeth else 0.021)
+    ring = outer - (0.012 if teeth else 0.021)
     for k in range(arms):
         a0, gap = k / arms * math.tau, math.tau / arms
         edge = lambda r: sweep_angle * ((r - inner) / (ring - inner)) ** 1.3
@@ -407,10 +443,11 @@ def studio(samples=72):
         ob.rotation_euler = (Vector((0, 0, 0.5)) - Vector(loc)).to_track_quat('-Z', 'Y').to_euler()
 
 
-def shoot(path, position, target=(0, 0, 0.56), lens=70, ortho=0.0, res=(1600, 1067), scale=100):
+def shoot(path, position, target=(0, 0, 0.56), lens=70, ortho=0.0, res=(1600, 1067), scale=100, shift=(0, 0)):
     sc = bpy.context.scene
     cam = bpy.data.cameras.new('cam')
     cam.lens = lens
+    cam.shift_x, cam.shift_y = shift
     if ortho:
         cam.type, cam.ortho_scale = 'ORTHO', ortho
     ob = bpy.data.objects.new('cam', cam)

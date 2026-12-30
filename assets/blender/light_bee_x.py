@@ -24,7 +24,7 @@ gloss = k.mat('gloss', (9, 9, 10), 0.2, coat=0.6)
 plastic = k.mat('plastic', (17, 17, 18), 0.42, grain=0.2)
 matte = k.mat('matte', (28, 28, 30), 0.58, grain=0.3)
 dark = k.mat('dark', (12, 12, 13), 0.6)
-gold = k.mat('gold', (178, 128, 72), 0.24, 1.0)
+gold = k.mat('gold', (168, 130, 82), 0.24, 1.0)
 bronze = k.mat('bronze', (122, 104, 84), 0.3, 1.0)
 steel = k.mat('steel', (170, 172, 176), 0.25, 1.0)
 silver = k.mat('silver', (196, 198, 202), 0.3, 1.0)
@@ -107,23 +107,11 @@ for x in (FX, RX):
     k.wheel(x, AZ, radius=R, width=0.078, rim_radius=0.245, tyre_mat=rubber, rim_mat=black, spoke_mat=silver, hub_mat=black, hub_width=0.12)
 
 
-def tyre_mark(polys, cx, angle, s, scale, material, r0=0.2755):
-    """Lettering bent around the sidewall."""
-    for o, hs in polys:
-        ob = k.plate('tyre_mark', [(-s * u * scale, v * scale) for u, v in o], 0, 0.0006, material,
-                     holes=[[(-s * u * scale, v * scale) for u, v in h] for h in hs], bevel=0)
-
-        def bend(c):
-            r, a = r0 + c.z, math.radians(90 + angle) + -c.x / r0 * 1.0
-            return Vector((cx + math.cos(a) * r, s * (0.0398 - max(0, r - 0.262) * 0.231 + 0.0016) + c.y, AZ + math.sin(a) * r))
-        k.warp(ob, bend)
-
-
+TYRE = dict(radius=R, width=0.078, rim_radius=0.245)
 cst = L.block('CST', 1.0, 0.45, 0.9)
 for s in (LEFT, RIGHT):
-    tyre_mark(cst, FX, 44, s, 0.0026, red)
-    tyre_mark(cst, RX, 178, s, 0.0026, red)
-    tyre_mark(cst, RX, -42, s, 0.0026, matte)
+    k.sidewall(cst, FX, AZ, 44, s, red, height=0.0105, **TYRE)
+    k.sidewall(cst, RX, AZ, 178, s, red, height=0.0105, **TYRE)
 
 k.disc('rotor_f', FX, AZ, 0.07, 0.104, 0.046, steel, thick=0.0028)
 k.disc('rotor_r', RX, AZ, 0.072, 0.1, 0.046, steel, thick=0.0028)
