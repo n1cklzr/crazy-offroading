@@ -1,5 +1,6 @@
 // Flying mud, smoke and the splatter that lands on the camera lens.
 import * as THREE from 'three';
+import { texture, uv, uniform, instancedDynamicBufferAttribute } from 'three/tsl';
 
 function blobTexture(soft) {
   const c = document.createElement('canvas');
@@ -30,32 +31,31 @@ function blobTexture(soft) {
 }
 
 function createParticles(scene, { max, soft, gravity, opacity }) {
-  const geo = new THREE.BufferGeometry();
   const pos = new Float32Array(max * 3), color = new Float32Array(max * 3);
   const size = new Float32Array(max), alpha = new Float32Array(max);
   const vel = new Float32Array(max * 3), life = new Float32Array(max), span = new Float32Array(max);
-  geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-  geo.setAttribute('color', new THREE.BufferAttribute(color, 3));
-  geo.setAttribute('size', new THREE.BufferAttribute(size, 1));
-  geo.setAttribute('alpha', new THREE.BufferAttribute(alpha, 1));
-  const material = new THREE.ShaderMaterial({
-    transparent: true, depthWrite: false, fog: false,
-    uniforms: { map: { value: blobTexture(soft) }, scale: { value: 600 } },
-    vertexShader: `
-      attribute float size; attribute float alpha; attribute vec3 color; uniform float scale;
-      varying float vA; varying vec3 vC;
-      void main(){ vA = alpha; vC = color; vec4 mv = modelViewMatrix * vec4(position,1.0);
-        gl_PointSize = min(size * scale / -mv.z, 160.0); gl_Position = projectionMatrix * mv; }`,
-    fragmentShader: `
-      uniform sampler2D map; varying float vA; varying vec3 vC;
-      void main(){ float a = texture2D(map, gl_PointCoord).a * vA; if (a < 0.03) discard; gl_FragColor = vec4(vC, a); }`,
+  const attrs = [[pos, 3], [color, 3], [size, 1], [alpha, 1]].map(([array, n]) => {
+    const a = new THREE.InstancedBufferAttribute(array, n);
+    a.setUsage(THREE.DynamicDrawUsage);
+    return a;
   });
-  const points = new THREE.Points(geo, material);
+  const [posA, colorA, sizeA, alphaA] = attrs;
+  // world size -> the pixel units a sprite point expects
+  const perspective = uniform(1.6);
+  const material = new THREE.PointsNodeMaterial({ transparent: true, depthWrite: false, sizeAttenuation: true });
+  material.fog = false;
+  material.positionNode = instancedDynamicBufferAttribute(posA, 'vec3');
+  material.sizeNode = instancedDynamicBufferAttribute(sizeA, 'float').mul(perspective);
+  material.colorNode = instancedDynamicBufferAttribute(colorA, 'vec3');
+  material.opacityNode = texture(blobTexture(soft), uv()).a.mul(instancedDynamicBufferAttribute(alphaA, 'float'));
+  material.alphaTest = 0.03;
+  const points = new THREE.Sprite(material);
+  points.count = max;
   points.frustumCulled = false;
   scene.add(points);
   let next = 0;
   return {
-    material,
+    setFov(fov) { perspective.value = 1 / Math.tan((fov * Math.PI) / 360); },
     emit(x, y, z, vx, vy, vz, sz, seconds, c) {
       const i = next;
       next = (next + 1) % max;
@@ -78,15 +78,15 @@ function createParticles(scene, { max, soft, gravity, opacity }) {
         else if (vel[k + 1] < 0 && pos[k + 1] < heightAt(pos[k], pos[k + 2])) life[i] = 0;
         alpha[i] = opacity * Math.max(0, Math.min(1, (life[i] / span[i]) * (soft ? 1 : 3)));
       }
-      for (const a of Object.values(geo.attributes)) a.needsUpdate = true;
+      for (const a of attrs) a.needsUpdate = true;
     },
     clear() { life.fill(0); },
   };
 }
 
 export function createEffects(scene, lensCanvas) {
-  const clods = createParticles(scene, { max: 3500, soft: false, gravity: 14, opacity: 1 });
-  const haze = createParticles(scene, { max: 700, soft: true, gravity: -0.6, opacity: 0.34 });
+  const clods = createParticles(scene, { max: 6000, soft: false, gravity: 14, opacity: 1 });
+  const haze = createParticles(scene, { max: 1200, soft: true, gravity: -0.6, opacity: 0.34 });
   const lens = lensCanvas.getContext('2d');
   const drops = [];
   const mudColors = [new THREE.Color(0x2b1a0b), new THREE.Color(0x3d2712), new THREE.Color(0x1d1107), new THREE.Color(0x4a3018)];
@@ -116,7 +116,7 @@ export function createEffects(scene, lensCanvas) {
 
   return {
     clear() { clods.clear(); haze.clear(); drops.length = 0; },
-    setScale(s) { clods.material.uniforms.scale.value = s; haze.material.uniforms.scale.value = s; },
+    setFov(fov) { clods.setFov(fov); haze.setFov(fov); },
     wipe() { drops.length = 0; },
     burst(x, y, z, strength, isPlayer) {
       for (let i = 0; i < 90 * strength; i++) {

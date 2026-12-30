@@ -1,9 +1,49 @@
 // Procedural vehicles and riders. Each returns { root, body, wheels, mudMats }.
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 
 const MUD = new THREE.Color(0x3b2616);
-const std = (color, roughness = 0.6, metalness = 0.1) => new THREE.MeshStandardMaterial({ color, roughness, metalness });
+const cache = new Map();
+/** Shared materials, so identical parts can be merged into one draw call. */
+const std = (color, roughness = 0.6, metalness = 0.1) => {
+  const key = `${color} ${roughness} ${metalness}`;
+  if (!cache.has(key)) cache.set(key, new THREE.MeshStandardMaterial({ color, roughness, metalness }));
+  return cache.get(key);
+};
+
+/** Merges the meshes under `group` (not under nested groups in `keep`) by material. */
+function bake(group, keep = []) {
+  group.updateMatrixWorld(true);
+  const toLocal = group.matrixWorld.clone().invert();
+  const byMaterial = new Map(), used = [];
+  const visit = (node) => {
+    for (const child of node.children) {
+      if (keep.includes(child)) continue;
+      if (child.isMesh) {
+        const add = (matrix) => {
+          let g = child.geometry.index ? child.geometry.toNonIndexed() : child.geometry.clone();
+          g.applyMatrix4(matrix);
+          if (!byMaterial.has(child.material)) byMaterial.set(child.material, []);
+          byMaterial.get(child.material).push(g);
+        };
+        const world = toLocal.clone().multiply(child.matrixWorld);
+        if (child.isInstancedMesh) {
+          const m = new THREE.Matrix4();
+          for (let i = 0; i < child.count; i++) { child.getMatrixAt(i, m); add(world.clone().multiply(m)); }
+        } else add(world);
+        used.push(child);
+      } else visit(child);
+    }
+  };
+  visit(group);
+  used.forEach((m) => m.removeFromParent());
+  for (const [material, list] of byMaterial) {
+    const mesh = new THREE.Mesh(mergeGeometries(list), material);
+    mesh.castShadow = mesh.receiveShadow = true;
+    group.add(mesh);
+  }
+}
 const paint = (color) => new THREE.MeshPhysicalMaterial({ color, roughness: 0.28, metalness: 0.35, clearcoat: 1, clearcoatRoughness: 0.15 });
 
 function box(parent, mat, w, h, d, x, y, z, rx = 0, radius = 0.06) {
@@ -66,6 +106,7 @@ function makeWheel(radius, width, rimColor, lugs) {
       tube(spin, rim, [side * width * 0.3, 0, 0], [side * width * 0.5, 0, 0], hubR * 0.25);
     }
   }
+  bake(spin);
   const root = new THREE.Group(); // steered; `spin` rolls inside it
   root.add(spin);
   return { root, spin };
@@ -74,6 +115,7 @@ function makeWheel(radius, width, rimColor, lugs) {
 function makeRider(body, color) {
   const rider = new THREE.Group();
   const suit = std(color, 0.82, 0), dark = std(0x17171a, 0.85);
+  const helmet = paint(color);
   for (const s of [-1, 1]) {
     tube(rider, suit, [s * 0.13, 0.55, -0.22], [s * 0.2, 0.42, 0.2], 0.1, 0.075);   // thigh
     tube(rider, dark, [s * 0.2, 0.42, 0.2], [s * 0.2, -0.04, 0.02], 0.07, 0.055);   // shin
@@ -88,7 +130,7 @@ function makeRider(body, color) {
   const head = new THREE.Group();
   head.position.set(0, 1.33, 0.18);
   head.rotation.x = 0.12;
-  const helmet = paint(color), gloss = std(0x05070a, 0.08, 0.95);
+  const gloss = std(0x05070a, 0.08, 0.95);
   const shell = new THREE.Mesh(new THREE.SphereGeometry(0.165, 24, 16), helmet);
   shell.scale.set(0.95, 1, 1.12);
   shell.castShadow = true;
@@ -105,6 +147,7 @@ function makeRider(body, color) {
   box(rider, std(0xe9e4d8, 0.7), 0.24, 0.17, 0.04, 0, 0.93, -0.11, 0.5, 0.015);
   for (const s of [-1, 1]) box(rider, dark, 0.11, 0.17, 0.11, s * 0.2, 0.4, 0.22, -0.3, 0.04);
   rider.add(head);
+  bake(rider);
   body.add(rider);
   return rider;
 }
@@ -142,6 +185,7 @@ function makeBike(spec, riderColor) {
   box(body, plastic, 0.24, 0.04, 0.5 * k, 0, r + 0.14, hz + 0.05, -0.08);       // front fender
   box(body, plastic, 0.24, 0.28, 0.06, 0, 0.72 * k, hz - 0.22, -0.35);          // number plate
   tube(body, black, [-0.38, 0.86 * k, hz - 0.32], [0.38, 0.86 * k, hz - 0.32], 0.022); // bars
+  bake(body);
   const rider = makeRider(body, riderColor);
   rider.scale.setScalar(0.94 + 0.06 * k);
   rider.position.set(0, 0.04, -0.02);
@@ -182,6 +226,7 @@ function makeTruck(spec) {
   box(body, mat, w, h * 0.45, 0.14, 0, y + h * 0.3, -l * 0.455);                    // tailgate
   box(body, black, w * 0.6, 0.1, 0.14, 0, y + h * 1.32, 0.04);                      // light bar
   for (let i = -2; i <= 2; i++) box(body, lamp, 0.14, 0.09, 0.05, i * w * 0.11, y + h * 1.33, 0.13);
+  bake(body);
   return { body, mats: [mat] };
 }
 

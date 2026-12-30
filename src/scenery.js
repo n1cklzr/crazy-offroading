@@ -1,5 +1,10 @@
 // Sky, lights, terrain mesh with live ruts, puddle water, trees and trackside props.
 import * as THREE from 'three';
+import {
+  Fn, texture, attribute, positionLocal, positionWorld, vec2, vec3, float, mix, smoothstep, max, pow, dot,
+  normalize, bumpMap, color as colorUniform, mx_fractal_noise_float,
+} from 'three/tsl';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { N, CELL, HALF, SIZE, TRACK_WIDTH } from './world.js';
 import { fbm, noise, rng, lerp, smooth, clamp } from './noise.js';
 
@@ -7,31 +12,22 @@ export const SUN_DIR = new THREE.Vector3(-0.55, 0.42, 0.35).normalize();
 const HORIZON = new THREE.Color(0xc4a183);
 
 export function buildSky(scene) {
-  const sky = new THREE.Mesh(
-    new THREE.SphereGeometry(1400, 32, 20),
-    new THREE.ShaderMaterial({
-      side: THREE.BackSide, depthWrite: false, fog: false,
-      uniforms: { sunDir: { value: SUN_DIR }, horizon: { value: HORIZON } },
-      vertexShader: 'varying vec3 vDir; void main(){ vDir = normalize(position); gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }',
-      fragmentShader: `
-        uniform vec3 sunDir; uniform vec3 horizon; varying vec3 vDir;
-        float h(vec2 p){ return fract(sin(dot(p, vec2(127.1,311.7))) * 43758.5453); }
-        float n(vec2 p){ vec2 i = floor(p), f = fract(p); f = f*f*(3.0-2.0*f);
-          return mix(mix(h(i), h(i+vec2(1,0)), f.x), mix(h(i+vec2(0,1)), h(i+vec2(1,1)), f.x), f.y); }
-        float clouds(vec2 p){ float s = 0.0, a = 0.5; for(int i=0;i<5;i++){ s += a*n(p); p *= 2.1; a *= 0.5; } return s; }
-        void main(){
-          vec3 d = normalize(vDir);
-          float y = max(d.y, 0.0);
-          vec3 col = mix(horizon, vec3(0.13, 0.2, 0.33), pow(y, 0.55));
-          float sun = max(dot(d, sunDir), 0.0);
-          float c = smoothstep(0.42, 0.78, clouds(d.xz / (y + 0.12) * 1.3));
-          vec3 cloudCol = mix(vec3(0.1, 0.11, 0.14), vec3(1.0, 0.62, 0.36), pow(sun, 3.0) * 0.85 + 0.08);
-          col = mix(col, cloudCol, c * smoothstep(0.0, 0.12, y) * 0.92);
-          col += vec3(1.0, 0.55, 0.2) * pow(sun, 12.0) * 0.55 + vec3(1.0, 0.8, 0.55) * pow(sun, 900.0) * 14.0 * (1.0 - c);
-          col = mix(horizon, col, smoothstep(-0.02, 0.09, d.y));
-          gl_FragColor = vec4(col, 1.0);
-        }`,
-    }));
+  const material = new THREE.MeshBasicNodeMaterial({ side: THREE.BackSide, depthWrite: false, fog: false });
+  const sunDir = vec3(SUN_DIR.x, SUN_DIR.y, SUN_DIR.z), horizon = colorUniform(HORIZON);
+  material.colorNode = Fn(() => {
+    const d = normalize(positionLocal);
+    const y = max(d.y, 0);
+    let col = mix(horizon, colorUniform(new THREE.Color(0.13, 0.2, 0.33)), pow(y, 0.55));
+    const sun = max(dot(d, sunDir), 0);
+    const puff = mx_fractal_noise_float(vec3(d.x.div(y.add(0.12)), 0.5, d.z.div(y.add(0.12))).mul(1.6), 5, 2.1, 0.55);
+    const c = smoothstep(-0.08, 0.5, puff);
+    const cloud = mix(vec3(0.1, 0.11, 0.14), vec3(1.0, 0.62, 0.36), pow(sun, 3).mul(0.85).add(0.08));
+    col = mix(col, cloud, c.mul(smoothstep(0, 0.12, y)).mul(0.92));
+    col = col.add(vec3(1.0, 0.55, 0.2).mul(pow(sun, 12).mul(0.55)));
+    col = col.add(vec3(1.0, 0.8, 0.55).mul(pow(sun, 900).mul(14).mul(float(1).sub(c))));
+    return mix(horizon, col, smoothstep(-0.02, 0.09, d.y));
+  })();
+  const sky = new THREE.Mesh(new THREE.SphereGeometry(1, 32, 20), material);
   sky.frustumCulled = false;
   scene.add(sky);
   scene.fog = new THREE.FogExp2(HORIZON.clone().multiplyScalar(0.82), 0.0058);
@@ -77,7 +73,7 @@ export function buildTerrain(scene, world) {
   const grit = gritTexture();
 
   // tyre ruts are painted into a mask: darker, wetter ground where wheels have been
-  const RUT = 2048;
+  let RUT = 2048;
   const rutCanvas = document.createElement('canvas');
   rutCanvas.width = rutCanvas.height = RUT;
   const rutCtx = rutCanvas.getContext('2d');
@@ -87,24 +83,17 @@ export function buildTerrain(scene, world) {
   rutTex.flipY = false;
   rutTex.anisotropy = 8;
 
-  const material = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1, metalness: 0, bumpMap: grit, bumpScale: 3.5 });
-  material.onBeforeCompile = (shader) => {
-    shader.uniforms.rutMap = { value: rutTex };
-    shader.uniforms.gritMap = { value: grit };
-    shader.vertexShader = shader.vertexShader
-      .replace('#include <common>', '#include <common>\nattribute float wet; varying float vWet; varying vec2 vGround;')
-      .replace('#include <begin_vertex>', `#include <begin_vertex>\n vWet = wet; vGround = position.xz;`);
-    shader.fragmentShader = shader.fragmentShader
-      .replace('#include <common>', '#include <common>\nuniform sampler2D rutMap; uniform sampler2D gritMap; varying float vWet; varying vec2 vGround;')
-      .replace('#include <color_fragment>', `#include <color_fragment>
-        float rut = texture2D(rutMap, vGround / ${SIZE.toFixed(1)} + 0.5).r;
-        float g1 = texture2D(gritMap, vGround * 0.19).r;
-        float g2 = texture2D(gritMap, vGround * 0.027).r;
-        float wetness = clamp(vWet * 0.85 + rut * 0.6 + smoothstep(0.56, 0.7, g2) * 0.35, 0.0, 1.0);
-        diffuseColor.rgb *= (0.55 + g1 * 0.9) * (0.75 + g2 * 0.5) * (1.0 - wetness * 0.45);`)
-      .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
-        roughnessFactor = mix(0.96, 0.16, smoothstep(0.25, 0.95, wetness) * smoothstep(0.25, 0.6, 1.0 - g1));`);
-  };
+  const material = new THREE.MeshStandardNodeMaterial({ vertexColors: true, metalness: 0 });
+  const ground = positionWorld.xz;
+  const rut = texture(rutTex, ground.div(SIZE).add(0.5)).r;
+  const g1 = texture(grit, ground.mul(0.19)).r;
+  const g2 = texture(grit, ground.mul(0.027)).r;
+  const wetness = attribute('wet', 'float').mul(0.85).add(rut.mul(0.6)).add(smoothstep(0.56, 0.7, g2).mul(0.35)).clamp(0, 1);
+  // multiplies the vertex colour
+  material.colorNode = vec3(g1.mul(0.9).add(0.55).mul(g2.mul(0.5).add(0.75)).mul(float(1).sub(wetness.mul(0.45))));
+  material.roughnessNode = mix(float(0.96), float(0.16),
+    smoothstep(0.25, 0.95, wetness).mul(smoothstep(0.25, 0.6, float(1).sub(g1))));
+  material.normalNode = bumpMap(texture(grit, ground.mul(0.08)), float(3.5));
 
   const dirt = new THREE.Color(0x6e4a2c), mudC = new THREE.Color(0x35200f), grass = new THREE.Color(0x4a5424);
   const dry = new THREE.Color(0x8a7040), rock = new THREE.Color(0x5b534a), c = new THREE.Color();
@@ -142,7 +131,7 @@ export function buildTerrain(scene, world) {
     }
   }
 
-  let rutDirty = false, timer = 0;
+  let rutDirty = false, timer = 0, meshTimer = 0;
   const px = (v) => ((v + HALF) / SIZE) * RUT;
   function wornLines() {
     const r = rng(19);
@@ -172,12 +161,20 @@ export function buildTerrain(scene, world) {
       rutCtx.stroke();
       rutDirty = true;
     },
+    setRutResolution(size) {
+      if (size === RUT) return;
+      RUT = size;
+      rutCanvas.width = rutCanvas.height = size;
+      rutTex.dispose();
+      this.reset();
+    },
     update(dt) {
       timer += dt;
-      if (timer < 0.15) return;
-      timer = 0;
-      if (rutDirty) { rutTex.needsUpdate = true; rutDirty = false; }
-      if (!world.dirty.size) return;
+      meshTimer += dt;
+      // re-uploading the mask is the expensive part, so do it sparingly
+      if (rutDirty && timer > 0.25) { rutTex.needsUpdate = true; rutDirty = false; timer = 0; }
+      if (meshTimer < 0.2 || !world.dirty.size) return;
+      meshTimer = 0;
       const hit = new Set();
       for (const k of world.dirty) {
         const x = k % N, z = (k / N) | 0;
@@ -219,7 +216,12 @@ function banner(text, width) {
 
 export function buildProps(scene, world) {
   const r = rng(42), o = new THREE.Object3D(), col = new THREE.Color();
-  const scatter = (mesh, count, minOffset, maxOffset, place) => {
+  const CELLS = 4;
+  const cells = []; // { mesh, full, kind, x, z }
+
+  /** Scatters instances, then buckets them into grid cells with one InstancedMesh each. */
+  const scatter = (kind, geo, material, count, minOffset, maxOffset, place, shadows) => {
+    const buckets = Array.from({ length: CELLS * CELLS }, () => []);
     let n = 0;
     for (let tries = 0; n < count && tries < count * 12; tries++) {
       const x = (r() - 0.5) * (SIZE - 8), z = (r() - 0.5) * (SIZE - 8);
@@ -227,20 +229,27 @@ export function buildProps(scene, world) {
       if (d < minOffset || d > maxOffset) continue;
       place(x, world.heightAt(x, z), z);
       o.updateMatrix();
-      mesh.setMatrixAt(n, o.matrix);
-      mesh.setColorAt(n, col);
+      const cell = Math.floor((z / SIZE + 0.5) * CELLS) * CELLS + Math.floor((x / SIZE + 0.5) * CELLS);
+      buckets[cell].push([o.matrix.clone(), col.clone()]);
       n++;
     }
-    mesh.count = n;
-    mesh.castShadow = true;
-    scene.add(mesh);
+    buckets.forEach((list, i) => {
+      if (!list.length) return;
+      const mesh = new THREE.InstancedMesh(geo, material, list.length);
+      list.forEach(([m, c], k) => { mesh.setMatrixAt(k, m); mesh.setColorAt(k, c); });
+      mesh.computeBoundingSphere();
+      mesh.receiveShadow = false;
+      mesh.castShadow = shadows;
+      scene.add(mesh);
+      cells.push({
+        mesh, full: list.length, kind,
+        x: ((i % CELLS) + 0.5) * (SIZE / CELLS) - SIZE / 2, z: (Math.floor(i / CELLS) + 0.5) * (SIZE / CELLS) - SIZE / 2,
+      });
+    });
   };
 
-  // pines: three stacked cones merged by instancing one mesh per tier
-  const needles = new THREE.MeshStandardMaterial({ roughness: 0.95, side: THREE.DoubleSide, flatShading: true });
-  const trunkMat = new THREE.MeshStandardMaterial({ color: 0x33241a, roughness: 1 });
-  const TREES = 1100;
-  const tiers = [[2.3, 2.6, 2.8], [2.0, 2.4, 3.9], [1.65, 2.3, 5.0], [1.3, 2.1, 6.1], [0.95, 2.0, 7.2]].map(([rad, h, y], tier) => {
+  // pines: five ragged tiers merged into one geometry
+  const pine = mergeGeometries([[2.3, 2.6, 2.8], [2.0, 2.4, 3.9], [1.65, 2.3, 5.0], [1.3, 2.1, 6.1], [0.95, 2.0, 7.2]].map(([rad, h, y], tier) => {
     const g = new THREE.ConeGeometry(rad, h, 16, 3, true);
     const p = g.attributes.position, jag = rng(100 + tier);
     for (let i = 0; i < p.count; i++) {
@@ -250,35 +259,40 @@ export function buildProps(scene, world) {
     }
     g.computeVertexNormals();
     g.translate(0, y, 0);
-    return new THREE.InstancedMesh(g, needles, TREES);
-  });
+    return g;
+  }));
   const trunkGeo = new THREE.CylinderGeometry(0.16, 0.34, 3.4, 6);
   trunkGeo.translate(0, 1.5, 0);
-  const trunks = new THREE.InstancedMesh(trunkGeo, trunkMat, TREES);
-  let n = 0;
-  scatter(trunks, TREES, TRACK_WIDTH + 2, 999, (x, y, z) => {
+  const trunks = [];
+  scatter('tree', pine, new THREE.MeshStandardMaterial({ roughness: 0.95, side: THREE.DoubleSide, flatShading: true }), 1100, TRACK_WIDTH + 2, 999, (x, y, z) => {
     o.position.set(x, y - 0.2, z);
     o.rotation.set((r() - 0.5) * 0.08, r() * 6, (r() - 0.5) * 0.08);
     o.scale.setScalar(0.7 + r() * 0.9);
     o.updateMatrix();
-    col.set(0x33241a);
-    const green = new THREE.Color().setHSL(0.24 + r() * 0.08, 0.34, 0.07 + r() * 0.06);
-    for (const t of tiers) { t.setMatrixAt(n, o.matrix); t.setColorAt(n, green); }
-    col.setRGB(1, 1, 1);
-    n++;
-  });
-  for (const t of tiers) { t.count = n; t.castShadow = true; scene.add(t); }
+    trunks.push(o.matrix.clone());
+    col.setHSL(0.24 + r() * 0.08, 0.34, 0.07 + r() * 0.06);
+  }, true);
+  // trunks reuse the tree transforms, cell by cell
+  const trunkMat = new THREE.MeshStandardMaterial({ color: 0x33241a, roughness: 1 });
+  for (const c of cells.filter((c) => c.kind === 'tree')) {
+    const mesh = new THREE.InstancedMesh(trunkGeo, trunkMat, c.full);
+    const m = new THREE.Matrix4();
+    for (let k = 0; k < c.full; k++) { c.mesh.getMatrixAt(k, m); mesh.setMatrixAt(k, m); }
+    mesh.computeBoundingSphere();
+    scene.add(mesh);
+    cells.push({ mesh, full: c.full, kind: 'trunk', x: c.x, z: c.z });
+  }
 
-  const rocks = new THREE.InstancedMesh(new THREE.DodecahedronGeometry(1, 0), new THREE.MeshStandardMaterial({ roughness: 0.9 }), 500);
-  scatter(rocks, 500, TRACK_WIDTH, 80, (x, y, z) => {
+  scatter('rock', new THREE.DodecahedronGeometry(1, 0), new THREE.MeshStandardMaterial({ roughness: 0.9 }), 500, TRACK_WIDTH, 80, (x, y, z) => {
     o.position.set(x, y, z);
     o.rotation.set(r() * 3, r() * 6, r() * 3);
     const s = 0.2 + r() * r() * 1.8;
     o.scale.set(s, s * 0.65, s * 1.2);
     col.setHSL(0.07, 0.12, 0.16 + r() * 0.18);
-  });
+  }, true);
 
-  const pebbles = new THREE.InstancedMesh(new THREE.DodecahedronGeometry(1, 0), new THREE.MeshStandardMaterial({ roughness: 0.75 }), 3500);
+  const pebbleGeo = new THREE.DodecahedronGeometry(1, 0);
+  const pebbles = new THREE.InstancedMesh(pebbleGeo, new THREE.MeshStandardMaterial({ roughness: 0.75 }), 3500);
   for (let i = 0; i < 3500; i++) {
     const { pos } = world.pointAt(r() * world.length, (r() - 0.5) * TRACK_WIDTH * 1.2);
     const s = 0.04 + r() * r() * 0.16;
@@ -295,14 +309,12 @@ export function buildProps(scene, world) {
   // grass tufts
   const blade = new THREE.ConeGeometry(0.09, 0.55, 4);
   blade.translate(0, 0.25, 0);
-  const grass = new THREE.InstancedMesh(blade, new THREE.MeshStandardMaterial({ roughness: 1 }), 9000);
-  scatter(grass, 9000, TRACK_WIDTH * 0.8, 45, (x, y, z) => {
+  scatter('grass', blade, new THREE.MeshStandardMaterial({ roughness: 1 }), 9000, TRACK_WIDTH * 0.8, 45, (x, y, z) => {
     o.position.set(x, y - 0.05, z);
     o.rotation.set((r() - 0.5) * 0.5, r() * 6, (r() - 0.5) * 0.5);
     o.scale.set(1 + r(), 0.6 + r(), 1 + r());
     col.setHSL(0.13 + r() * 0.1, 0.45, 0.14 + r() * 0.14);
-  });
-  grass.castShadow = false;
+  }, false);
 
   // course markers along both edges
   const tyreGeo = new THREE.TorusGeometry(0.42, 0.18, 8, 14);
@@ -341,7 +353,7 @@ export function buildProps(scene, world) {
     const b = banner(label, w);
     b.position.y = 7;
     b.rotation.y = Math.PI;
-    b.castShadow = true;
+    b.castShadow = false; // a low sun turns the banner into a black slab across the road
     g.add(b);
     g.position.copy(pos);
     g.rotation.y = Math.atan2(tan.x, tan.z);
@@ -366,4 +378,20 @@ export function buildProps(scene, world) {
       scene.add(disc);
     }
   }
+
+  let distance = 480;
+  return {
+    setQuality(q) {
+      distance = q.distance;
+      for (const c of cells) c.mesh.count = Math.max(1, Math.round(c.full * q.scenery));
+      pebbles.count = Math.round(3500 * q.scenery);
+    },
+    /** Hides cells that are lost in the fog anyway. */
+    cull(camera) {
+      for (const c of cells) {
+        const d = Math.hypot(c.x - camera.x, c.z - camera.z);
+        c.mesh.visible = d < (c.kind === 'grass' ? distance * 0.35 : distance) + SIZE / CELLS * 0.75;
+      }
+    },
+  };
 }

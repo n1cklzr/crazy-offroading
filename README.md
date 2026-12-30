@@ -28,6 +28,8 @@ Gamepads and touch screens work too.
 
 | File | What lives there |
 | --- | --- |
+| `src/renderer.js` | WebGPU renderer (WebGL 2 fallback) and post-processing |
+| `src/settings.js` | Quality presets and the settings screen |
 | `src/world.js` | Track layout, jumps, mud pits, deformable ground |
 | `src/specs.js` | Vehicle tuning |
 | `src/vehicle.js` | Suspension, tyres, wheelies, air control, tricks, crashes |

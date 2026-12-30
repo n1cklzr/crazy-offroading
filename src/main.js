@@ -1,9 +1,4 @@
 import * as THREE from 'three';
-import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
-import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
-import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
-import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
-import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
 import { createWorld, TRACK_WIDTH } from './world.js';
 import { VEHICLES } from './specs.js';
 import { Vehicle } from './vehicle.js';
@@ -13,6 +8,8 @@ import { createEffects } from './effects.js';
 import { createAudio } from './audio.js';
 import { createInput } from './input.js';
 import { createRivals } from './rivals.js';
+import { createRenderer, createPost, describeGPU } from './renderer.js';
+import { createSettings } from './settings.js';
 import { clamp, lerp } from './noise.js';
 import './style.css';
 
@@ -20,18 +17,20 @@ const LAPS = 2;
 const STEP = 1 / 120;
 const $ = (id) => document.getElementById(id);
 
-const renderer = new THREE.WebGLRenderer({ canvas: $('view'), antialias: true, powerPreference: 'high-performance' });
-renderer.toneMapping = THREE.ACESFilmicToneMapping;
-renderer.toneMappingExposure = 1.05;
-renderer.shadowMap.enabled = true;
-renderer.shadowMap.type = THREE.PCFShadowMap;
+const touch = matchMedia('(pointer: coarse)').matches;
+let settings = createSettings(touch ? 'medium' : 'high');
+const renderer = await createRenderer($('view'), settings.values.renderer === 'webgl');
+const gpu = await describeGPU(renderer);
+// software rendering cannot run the high preset; only matters before the player has chosen
+if (gpu.software) settings = createSettings('low');
+const opt = settings.values;
 
 const scene = new THREE.Scene();
-const camera = new THREE.PerspectiveCamera(62, 1, 0.2, 2000);
+const camera = new THREE.PerspectiveCamera(62, 1, 0.2, 1500);
 const world = createWorld();
 const { sky, sun } = buildSky(scene);
 const terrain = buildTerrain(scene, world);
-buildProps(scene, world);
+const props = buildProps(scene, world);
 const effects = createEffects(scene, $('lens'));
 const audio = createAudio();
 
@@ -39,54 +38,40 @@ const audio = createAudio();
 {
   const envScene = new THREE.Scene();
   envScene.add(sky.clone());
+  envScene.children[0].scale.setScalar(100);
   const pmrem = new THREE.PMREMGenerator(renderer);
   scene.environment = pmrem.fromScene(envScene, 0.04, 1, 2000).texture;
   scene.environmentIntensity = 0.55;
 }
 
-const composer = new EffectComposer(renderer);
-composer.addPass(new RenderPass(scene, camera));
-const bloom = new UnrealBloomPass(new THREE.Vector2(512, 512), 0.35, 0.5, 0.92);
-composer.addPass(bloom);
-composer.addPass(new OutputPass());
-const grade = new ShaderPass({
-  uniforms: { tDiffuse: { value: null }, time: { value: 0 }, rush: { value: 0 } },
-  vertexShader: 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }',
-  fragmentShader: `
-    uniform sampler2D tDiffuse; uniform float time; uniform float rush; varying vec2 vUv;
-    void main(){
-      vec2 d = vUv - 0.5; float r2 = dot(d, d);
-      vec3 col = vec3(0.0);
-      // speed blur grows towards the edges only
-      for (int i = 0; i < 6; i++) col += texture2D(tDiffuse, vUv - d * float(i) * rush * r2 * 0.05).rgb;
-      col /= 6.0;
-      col.r = mix(col.r, texture2D(tDiffuse, vUv + d * r2 * 0.0035).r, 0.6);
-      float l = dot(col, vec3(0.299, 0.587, 0.114));
-      col *= mix(vec3(0.9, 1.0, 1.1), vec3(1.08, 1.0, 0.9), smoothstep(0.1, 0.7, l));
-      col = mix(vec3(l), col, 1.08);
-      col = col * col * (3.0 - 2.0 * col) * 0.25 + col * 0.75;
-      col *= 1.0 - r2 * 0.75;
-      col += (fract(sin(dot(vUv + fract(time), vec2(12.9898, 78.233))) * 43758.5453) - 0.5) * 0.035;
-      gl_FragColor = vec4(col, 1.0);
-    }`,
-});
-composer.addPass(grade);
+const post = createPost(renderer, scene, camera);
 
-let pixelRatio = Math.min(devicePixelRatio, 1.5);
 function resize() {
   const w = innerWidth, h = innerHeight;
-  renderer.setPixelRatio(pixelRatio);
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 2) * opt.scale);
   renderer.setSize(w, h, false);
-  composer.setPixelRatio(pixelRatio);
-  composer.setSize(w, h);
   camera.aspect = w / h;
   camera.updateProjectionMatrix();
   $('lens').width = w;
   $('lens').height = h;
-  effects.setScale((h * pixelRatio) / (2 * Math.tan((camera.fov * Math.PI) / 360)));
 }
 addEventListener('resize', resize);
-resize();
+
+function applySettings(key) {
+  if (key === 'renderer') { location.reload(); return; }
+  sun.castShadow = opt.shadows > 0;
+  if (opt.shadows) sun.shadow.mapSize.set(opt.shadows, opt.shadows);
+  terrain.setRutResolution(opt.rutRes);
+  props.setQuality(opt);
+  camera.far = Math.max(600, opt.distance * 1.6);
+  sky.scale.setScalar(camera.far * 0.9);
+  scene.fog.density = 2.6 / opt.distance;
+  if (!key || ['preset', 'aa', 'blur', 'bloom'].includes(key)) post.build(opt);
+  audio.setVolume(opt.volume);
+  $('fps').hidden = !opt.fps;
+  if (!opt.splatter) effects.wipe();
+  resize();
+}
 
 // ---------- game state ----------
 const state = {
@@ -138,15 +123,25 @@ function start() {
   gridUp();
   showRivals(true);
   Object.assign(state, { mode: 'countdown', countdown: 3.4, time: 0, score: 0, lap: 1, lapStart: 0, bestLap: 0, crashTimer: 0, offTimer: 0, place: 1, lastBeep: 4 });
-  $('menu').hidden = $('results').hidden = $('pause').hidden = true;
+  $('menu').hidden = $('results').hidden = $('pause').hidden = $('settings').hidden = true;
   $('hud').hidden = false;
   $('feed').replaceChildren();
   document.activeElement?.blur();
   snapCamera();
 }
 
+function showPanel(name) {
+  for (const el of document.querySelectorAll('[data-panel]')) el.hidden = el.dataset.panel !== name;
+  $('menu').dataset.open = name;
+  document.querySelector(`[data-panel="${name}"] button, [data-panel="${name}"] select`)?.focus({ preventScroll: true });
+}
+// the settings screen is reachable from the menu and from the pause sheet
+function openSettings() { $('settings').hidden = false; $(state.mode === 'menu' ? 'menu' : 'pause').hidden = true; }
+function closeSettings() { $('settings').hidden = true; $(state.mode === 'menu' ? 'menu' : 'pause').hidden = false; }
+
 function toMenu() {
   state.mode = 'menu';
+  showPanel('home');
   showRivals(false);
   $('menu').hidden = false;
   $('hud').hidden = $('results').hidden = $('pause').hidden = true;
@@ -192,8 +187,12 @@ function recover() {
 const input = createInput((action) => {
   if (action === 'reset') recover();
   else if (action === 'camera') state.camMode = (state.camMode + 1) % 3;
-  else if (action === 'mute') $('mute').textContent = audio.toggleMute() ? 'Sound off' : 'Sound on';
-  else if (action === 'menu') togglePause();
+  else if (action === 'mute') audio.toggleMute();
+  else if (action === 'menu') {
+    if (state.mode === 'menu') showPanel('home');
+    else if (!$('settings').hidden) closeSettings();
+    else togglePause();
+  }
 });
 
 function togglePause() {
@@ -341,7 +340,7 @@ function updateCamera(dt, snap) {
   }
   camera.position.copy(camPos);
   state.shake *= Math.exp(-dt * 5);
-  const rough = state.shake * 0.35 + (player.grounded ? Math.min(0.025, Math.abs(player.speed) * 0.0008) : 0);
+  const rough = opt.shake ? state.shake * 0.35 + (player.grounded ? Math.min(0.025, Math.abs(player.speed) * 0.0008) : 0) : 0;
   camera.position.x += (Math.random() - 0.5) * rough;
   camera.position.y += (Math.random() - 0.5) * rough;
   camera.lookAt(camLook);
@@ -352,8 +351,10 @@ function updateCamera(dt, snap) {
   if (state.mode === 'menu' && camera.aspect > 1.2) camera.setViewOffset(innerWidth, innerHeight, -innerWidth * 0.17, 0, innerWidth, innerHeight);
   else camera.clearViewOffset();
   camera.updateProjectionMatrix();
-  grade.uniforms.rush.value = state.mode === 'race' ? fast * fast + (controls.boost ? 0.4 : 0) : 0;
+  effects.setFov(camera.fov);
+  rush = state.mode === 'race' ? fast * fast + (controls.boost ? 0.4 : 0) : 0;
 }
+let rush = 0;
 function snapCamera() {
   heading.set(0, 0, 1).applyQuaternion(player.quat).setY(0).normalize();
   updateCamera(0.016, true);
@@ -398,22 +399,14 @@ function updateHud(dt) {
 // ---------- loop ----------
 let last = performance.now(), accumulator = 0, frames = 0, frameTime = 0;
 function frame(now) {
-  const dt = Math.min(0.05, (now - last) / 1000);
-  const raw = (now - last) / 1000;
+  const raw = Math.max(0, (now - last) / 1000);
+  // slow machines drop frames rather than dropping into slow motion
+  const dt = Math.min(0.1, raw);
   last = now;
-
-  // step quality down on machines that cannot keep up
-  if (state.mode === 'race' && raw < 0.5) {
-    frames++; frameTime += raw;
-    if (frameTime > 3) {
-      const fps = frames / frameTime;
-      if (fps < 40) {
-        if (pixelRatio > 1) { pixelRatio = 1; resize(); }
-        else if (bloom.enabled) bloom.enabled = false;
-        else if (pixelRatio > 0.7) { pixelRatio = 0.7; resize(); }
-      }
-      frames = frameTime = 0;
-    }
+  frames++; frameTime += raw;
+  if (frameTime > 0.5) {
+    if (opt.fps) $('fps').textContent = `${Math.round(frames / frameTime)} FPS · ${gpu.api}`;
+    frames = frameTime = 0;
   }
 
   if (state.mode !== 'paused') {
@@ -432,17 +425,17 @@ function frame(now) {
     for (const r of rivals) {
       syncModel(r.model, r);
       if (state.mode === 'race' || state.mode === 'finished') {
-        effects.fromVehicle(r, dt, false, 0.45);
+        effects.fromVehicle(r, dt, false, 0.45 * opt.particles);
         if (r.pos.distanceToSquared(camPos) < 3600) paintRuts(r, 1 + rivals.indexOf(r));
         r.model.dirty(dt * r.wheels[0].mud * 0.05);
         if (r.landed) { effects.burst(r.pos.x, world.heightAt(r.pos.x, r.pos.z), r.pos.z, 0.6, false); r.landed = false; }
       }
     }
     if (state.mode === 'race') {
-      effects.fromVehicle(player, dt, true, 1);
+      effects.fromVehicle(player, dt, true, opt.particles);
       paintRuts(player, 0);
       if (player.grounded) model.dirty(dt * Math.abs(player.speed) * 0.0015 * (0.3 + world.mudAt(player.pos.x, player.pos.z) * 4));
-    } else if (state.mode === 'countdown' && controls.throttle) effects.fromVehicle(player, dt, false, 0.6);
+    } else if (state.mode === 'countdown' && controls.throttle) effects.fromVehicle(player, dt, false, 0.6 * opt.particles);
 
     if (ragdoll) {
       const r = model.rider.position;
@@ -457,7 +450,7 @@ function frame(now) {
 
     effects.update(dt, world.heightAt);
     terrain.update(dt);
-    if (state.mode === 'menu') effects.wipe();
+    if (state.mode === 'menu' || !opt.splatter) effects.wipe();
     audio.update(dt, player, controls.throttle, state.mode === 'race' || state.mode === 'countdown');
     updateCamera(dt);
     if (state.mode !== 'menu') updateHud(dt);
@@ -466,8 +459,8 @@ function frame(now) {
   sun.position.copy(player.pos).addScaledVector(SUN_DIR, 90);
   sun.target.position.copy(player.pos);
   sky.position.copy(camera.position);
-  grade.uniforms.time.value = now * 0.001;
-  composer.render();
+  props.cull(camera.position);
+  post.render(now, rush);
 }
 
 // ---------- menu wiring ----------
@@ -476,7 +469,7 @@ for (const [key, spec] of Object.entries(VEHICLES)) {
   b.className = 'ride';
   b.dataset.key = key;
   b.innerHTML = `<b>${spec.name}</b><small>${spec.tag}</small>`;
-  b.addEventListener('click', () => { audio.start(); choose(key); });
+  b.addEventListener('click', () => { audio.start(); choose(key); refreshRide(); });
   $('rides').append(b);
 }
 $('go').addEventListener('click', start);
@@ -485,19 +478,30 @@ $('garage').addEventListener('click', toMenu);
 $('quit').addEventListener('click', toMenu);
 $('resume').addEventListener('click', togglePause);
 $('restart').addEventListener('click', start);
-$('mute').addEventListener('click', () => ($('mute').textContent = audio.toggleMute() ? 'Sound off' : 'Sound on'));
+for (const b of document.querySelectorAll('[data-go]')) {
+  b.addEventListener('click', () => (b.dataset.go === 'settings' ? openSettings() : showPanel(b.dataset.go)));
+}
+$('pause-settings').addEventListener('click', openSettings);
+$('settings-back').addEventListener('click', closeSettings);
+const refreshRide = () => ($('current-ride').textContent = VEHICLES[state.key].name);
+settings.mount($('options'), applySettings);
+$('gpu').textContent = `${gpu.api}${gpu.name ? ' · ' + gpu.name : ''}`;
+$('gpu-warning').hidden = !gpu.software;
 $('pause-button').addEventListener('click', togglePause);
-if (matchMedia('(pointer: coarse)').matches) document.body.classList.add('touch');
+if (touch) document.body.classList.add('touch');
+applySettings();
 
 // a new published version reloads the page: remember which ride was picked
 const hot = window.claude?.hot;
 hot?.snapshot?.(() => ({ key: state.key }));
 function boot(data) {
   choose(VEHICLES[data?.key] ? data.key : 'smoker');
+  refreshRide();
+  showPanel('home');
   snapCamera();
   renderer.setAnimationLoop(frame);
   $('loading').remove();
 }
 if (hot?.ready) hot.ready(boot);
 else boot(hot?.data);
-window.__game = { state, world, start, choose, recover, snapCamera, get player() { return player; } };
+window.__game = { state, world, renderer, start, choose, recover, snapCamera, get player() { return player; } };

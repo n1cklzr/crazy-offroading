@@ -32,25 +32,57 @@
   </div>
 
   <main id="menu">
-    <h1>Off-Road<span>Beasts</span></h1>
-    <div id="rides"></div>
-    <div id="stats"></div>
-    <button id="go" class="primary">RACE</button>
-    <div class="help">
-      <kbd>W S</kbd><span>Gas, brake and reverse</span>
-      <kbd>A D</kbd><span>Steer. In the air on a bike: whip (let go before landing)</span>
-      <kbd>SHIFT</kbd><span>Lean back: wheelie with gas, backflip in the air</span>
-      <kbd>E</kbd><span>Lean forward</span>
-      <kbd>SPACE</kbd><span>Boost</span>
-      <kbd>R C M P</kbd><span>Reset, camera, mute, pause</span>
-    </div>
-    <button id="mute">Sound on</button>
+    <header>
+      <p class="kicker">Mud · Jumps · Glory</p>
+      <h1>Off-Road<span>Beasts</span></h1>
+    </header>
+
+    <nav data-panel="home">
+      <button id="go" class="nav main">Race<small id="current-ride"></small></button>
+      <button class="nav" data-go="garage">Garage<small>Pick your beast</small></button>
+      <button class="nav" data-go="settings">Settings<small>Graphics and game</small></button>
+      <button class="nav" data-go="controls">Controls<small>Keys and tricks</small></button>
+    </nav>
+
+    <section data-panel="garage" hidden>
+      <button class="back" data-go="home">← Back</button>
+      <div id="rides"></div>
+      <div id="stats"></div>
+    </section>
+
+    <section data-panel="controls" hidden>
+      <button class="back" data-go="home">← Back</button>
+      <div class="help">
+        <kbd>W S</kbd><span>Gas, brake and reverse</span>
+        <kbd>A D</kbd><span>Steer. In the air on a bike: whip (let go before landing)</span>
+        <kbd>SHIFT</kbd><span>Lean back: wheelie with gas, backflip in the air</span>
+        <kbd>E</kbd><span>Lean forward</span>
+        <kbd>SPACE</kbd><span>Boost</span>
+        <kbd>R</kbd><span>Reset to the track</span>
+        <kbd>C</kbd><span>Change camera</span>
+        <kbd>M</kbd><span>Mute</span>
+        <kbd>P Esc</kbd><span>Pause or go back</span>
+      </div>
+    </section>
+
+    <footer><span id="gpu"></span>
+      <p id="gpu-warning" hidden>Your browser is drawing without the graphics card. Turn on hardware acceleration in its settings.</p>
+    </footer>
   </main>
+
+  <div id="settings" hidden>
+    <div class="panel">
+      <div class="panel-head"><h2>Settings</h2><button id="settings-back">Done</button></div>
+      <div id="options"></div>
+    </div>
+  </div>
+  <div id="fps" hidden></div>
 
   <div id="pause" class="sheet" hidden>
     <h2>PAUSED</h2>
     <button id="resume" class="primary">RESUME</button>
     <button id="restart">Restart race</button>
+    <button id="pause-settings">Settings</button>
     <button id="quit">Back to garage</button>
   </div>
   <div id="results" class="sheet" hidden>

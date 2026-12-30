@@ -6,7 +6,8 @@ const PROFILES = {
 };
 
 export function createAudio() {
-  let ctx, master, engine, wind, mud, muted = false;
+  let ctx, master, engine, wind, mud, muted = false, volume = 0.7;
+  const level = () => (muted ? 0 : volume * 0.72);
 
   function noiseSource() {
     const buf = ctx.createBuffer(1, ctx.sampleRate * 2, ctx.sampleRate);
@@ -34,7 +35,7 @@ export function createAudio() {
         if (!AC) return;
         ctx = new AC();
         master = ctx.createGain();
-        master.gain.value = muted ? 0 : 0.5;
+        master.gain.value = level();
         master.connect(ctx.destination);
         wind = filtered('lowpass', 500);
         mud = filtered('bandpass', 320);
@@ -127,8 +128,12 @@ export function createAudio() {
     },
     toggleMute() {
       muted = !muted;
-      if (master) master.gain.value = muted ? 0 : 0.5;
+      if (master) master.gain.value = level();
       return muted;
+    },
+    setVolume(v) {
+      volume = v;
+      if (master) master.gain.value = level();
     },
   };
 }
