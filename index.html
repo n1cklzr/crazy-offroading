@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+  <title>Off-Road Beasts</title>
+  <meta name="claude:search" content="Off-Road Beasts is a playable 3D mud racing game. Pick a monster truck, trophy truck, two-stroke or electric dirt bike and race five AI riders over jumps and mud pits, with wheelies, whips and flips.">
+</head>
+<body>
+  <canvas id="view"></canvas>
+  <canvas id="lens"></canvas>
+
+  <div id="hud" hidden>
+    <div id="top">
+      <div><small>POSITION</small><b id="pos">1/6</b></div>
+      <div><small>LAP</small><b id="lap">1/2</b></div>
+      <div><small>TIME</small><b id="time">0:00.00</b></div>
+      <div><small>STYLE</small><b id="score">0</b></div>
+    </div>
+    <canvas id="map" width="160" height="160"></canvas>
+    <button id="pause-button">Pause</button>
+    <div id="live"></div>
+    <div id="feed"></div>
+    <div id="count"></div>
+    <div id="speedo"><span id="speed">0</span><small>KM/H · BOOST</small><div class="bar"><i id="boost"></i></div></div>
+  </div>
+
+  <div id="touch">
+    <button data-touch="left">LEFT</button><button data-touch="right">RIGHT</button>
+    <button data-touch="back">LEAN<br>BACK</button><button data-touch="fwd">LEAN<br>FWD</button>
+    <button data-touch="gas">GAS</button><button data-touch="brake">BRAKE</button><button data-touch="boost">BOOST</button>
+  </div>
+
+  <main id="menu">
+    <h1>Off-Road<span>Beasts</span></h1>
+    <div id="rides"></div>
+    <div id="stats"></div>
+    <button id="go" class="primary">RACE</button>
+    <div class="help">
+      <kbd>W S</kbd><span>Gas, brake and reverse</span>
+      <kbd>A D</kbd><span>Steer. In the air on a bike: whip (let go before landing)</span>
+      <kbd>SHIFT</kbd><span>Lean back: wheelie with gas, backflip in the air</span>
+      <kbd>E</kbd><span>Lean forward</span>
+      <kbd>SPACE</kbd><span>Boost</span>
+      <kbd>R C M P</kbd><span>Reset, camera, mute, pause</span>
+    </div>
+    <button id="mute">Sound on</button>
+  </main>
+
+  <div id="pause" class="sheet" hidden>
+    <h2>PAUSED</h2>
+    <button id="resume" class="primary">RESUME</button>
+    <button id="restart">Restart race</button>
+    <button id="quit">Back to garage</button>
+  </div>
+  <div id="results" class="sheet" hidden>
+    <h2 id="results-title"></h2>
+    <dl id="results-body"></dl>
+    <button id="again" class="primary">RACE AGAIN</button>
+    <button id="garage">Back to garage</button>
+  </div>
+  <div id="loading">LOADING THE MUD…</div>
+  <script type="module" src="/src/main.js"></script>
+</body>
+</html>
