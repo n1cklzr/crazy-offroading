@@ -11,6 +11,12 @@ npm run build    # one self-contained dist/index.html you can open directly
 npm test         # headless physics check: every bike laps the course
 ```
 
+## Hosting
+
+Every push to `main` tests, builds and puts the game online at https://n1cklzr.github.io/crazy-offroading/
+(needs **Settings → Pages → Source: GitHub Actions** set once). From there browsers can install it as an app that also
+works offline. The icon is drawn by `tools/icon.py`.
+
 ## Controls
 
 | Key | Action |

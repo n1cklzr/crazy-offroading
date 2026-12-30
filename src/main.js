@@ -530,4 +530,6 @@ function boot(data) {
 }
 if (hot?.ready) hot.ready(boot);
 else boot(hot?.data);
+// makes the hosted game installable and playable offline; refused harmlessly anywhere without sw.js
+if (import.meta.env.PROD && navigator.serviceWorker) navigator.serviceWorker.register('./sw.js').catch(() => {});
 window.__game = { state, world, renderer, camera, start, choose, recover, get model() { return model; }, get rivals() { return rivals; }, snapCamera, get player() { return player; } };
