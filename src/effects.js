@@ -1,6 +1,6 @@
 // Flying mud, smoke and the splatter that lands on the camera lens.
 import * as THREE from 'three';
-import { texture, uv, uniform, instancedDynamicBufferAttribute } from 'three/tsl';
+import { texture, uv, uniform, instancedDynamicBufferAttribute, positionView, smoothstep } from 'three/tsl';
 
 function blobTexture(soft) {
   const c = document.createElement('canvas');
@@ -47,7 +47,8 @@ function createParticles(scene, { max, soft, gravity, opacity }) {
   material.positionNode = instancedDynamicBufferAttribute(posA, 'vec3');
   material.sizeNode = instancedDynamicBufferAttribute(sizeA, 'float').mul(perspective);
   material.colorNode = instancedDynamicBufferAttribute(colorA, 'vec3');
-  material.opacityNode = texture(blobTexture(soft), uv()).a.mul(instancedDynamicBufferAttribute(alphaA, 'float'));
+  material.opacityNode = texture(blobTexture(soft), uv()).a.mul(instancedDynamicBufferAttribute(alphaA, 'float'))
+    .mul(smoothstep(soft ? 1.2 : 0.7, soft ? 4 : 1.8, positionView.z.negate())); // nothing pops up right in front of the lens
   material.alphaTest = 0.03;
   const points = new THREE.Sprite(material);
   points.count = max;
@@ -121,7 +122,7 @@ export function createEffects(scene, lensCanvas) {
     burst(x, y, z, strength, isPlayer) {
       for (let i = 0; i < 90 * strength; i++) {
         clods.emit(x + (R() - 0.5) * 2, y + 0.1, z + (R() - 0.5) * 2, (R() - 0.5) * 10, R() * 7, (R() - 0.5) * 10,
-          0.08 + R() * 0.3, 0.5 + R(), mudColors[(R() * 4) | 0]);
+          0.03 + R() * R() * 0.14, 0.5 + R(), mudColors[(R() * 4) | 0]);
       }
       if (isPlayer) for (let i = 0; i < 6 * strength; i++) splat(strength);
     },
@@ -134,14 +135,14 @@ export function createEffects(scene, lensCanvas) {
         if (!w.contact) continue;
         const power = Math.min(1.5, w.slip * 1.4 + (speed / 30) * (0.25 + w.mud));
         if (power < 0.12) continue;
-        let want = power * dt * 90 * (0.35 + w.mud * 1.4) * quality;
+        let want = power * dt * 130 * (0.35 + w.mud * 1.4) * quality;
         while (want > R()) {
           want--;
           const back = -(2 + R() * (4 + w.slip * 9));
           clods.emit(
             w.ground.x + (R() - 0.5) * 0.5, w.ground.y + 0.15, w.ground.z + (R() - 0.5) * 0.5,
             v.vel.x * 0.45 + fx * back + (R() - 0.5) * 3.5, 1.5 + R() * (3 + power * 4), v.vel.z * 0.45 + fz * back + (R() - 0.5) * 3.5,
-            0.05 + R() * 0.14 * (0.6 + w.mud), 0.5 + R() * 0.8, mudColors[(R() * 4) | 0]);
+            0.02 + R() * R() * 0.075 * (0.6 + w.mud), 0.5 + R() * 0.8, mudColors[(R() * 4) | 0]);
         }
         if (R() < power * dt * 9 * quality) {
           haze.emit(w.ground.x, w.ground.y + 0.3, w.ground.z, v.vel.x * 0.2, 0.5 + R(), v.vel.z * 0.2, 0.8, 0.9 + R(), dust);

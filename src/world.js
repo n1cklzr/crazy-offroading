@@ -41,6 +41,12 @@ export function createWorld() {
   const grade = path.map((p) => (fbm(p.x * 0.012 + 11, p.z * 0.012 + 3) - 0.45) * 11);
   const wrap = (d) => ((d % length) + length) % length;
   const delta = (a, b) => wrap(a - b + length / 2) - length / 2;
+  // mud pits are levelled so that water can stand in them
+  const pools = MUD.map((m) => ({ s: m.at * length, len: m.len, floor: grade[Math.round((m.at * length) / step) % count] }));
+  for (const p of pools) {
+    for (let i = 0; i < count; i++) grade[i] = lerp(p.floor, grade[i], smooth(p.len * 0.5, p.len * 0.5 + 22, Math.abs(delta(i * step, p.s))));
+    p.level = p.floor - 0.53;
+  }
   const feature = (s) => {
     let h = 0;
     for (const j of JUMPS) {
@@ -65,6 +71,7 @@ export function createWorld() {
   const height = new Float32Array(N * N);
   const mud = new Float32Array(N * N);   // 0 dirt .. 1 deep mud
   const onTrack = new Float32Array(N * N);
+  const pool = new Float32Array(N * N).fill(-60); // height of the standing water, far below ground where there is none
 
   // Nearest path sample for every vertex, stamped outwards from the path.
   const dist = new Float32Array(N * N).fill(1e9);
@@ -101,6 +108,7 @@ export function createWorld() {
         h = lerp(h, surface, blend);
         mud[k] = clamp(m + Math.max(0, fbm(wx * 0.05, wz * 0.05) - 0.55) * 1.6 * onT, 0, 1);
         onTrack[k] = onT;
+        for (const q of pools) if (Math.abs(delta(s, q.s)) < q.len * 0.62 && d < TRACK_WIDTH * 0.72) pool[k] = q.level;
       }
       height[k] = h;
     }
@@ -156,6 +164,6 @@ export function createWorld() {
   return {
     length, path, tangents, step, count, height, original, mud, onTrack, dirty,
     heightAt, normalAt, mudAt: (x, z) => sample(mud, x, z), dig, pointAt, project, wrap, delta,
-    JUMPS, MUD,
+    JUMPS, MUD, pools, pool,
   };
 }

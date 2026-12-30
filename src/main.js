@@ -1,9 +1,9 @@
 import * as THREE from 'three';
 import { createWorld, TRACK_WIDTH } from './world.js';
 import { VEHICLES } from './specs.js';
-import { Vehicle } from './vehicle.js';
+import { Vehicle, guideTo } from './vehicle.js';
 import { makeVehicle, syncModel } from './models.js';
-import { buildSky, buildTerrain, buildProps, SUN_DIR } from './scenery.js';
+import { buildSky, buildTerrain, buildProps, buildWater } from './scenery.js';
 import { createEffects } from './effects.js';
 import { createAudio } from './audio.js';
 import { createInput } from './input.js';
@@ -29,11 +29,12 @@ if (gpu.software) settings = createSettings('low');
 const opt = settings.values;
 
 const scene = new THREE.Scene();
-const camera = new THREE.PerspectiveCamera(62, 1, 0.2, 1500);
+const camera = new THREE.PerspectiveCamera(62, 1, 0.15, 1500);
 const world = createWorld();
-const { sky, sun } = buildSky(scene);
+const { sky, sun, follow, setHaze } = buildSky(scene);
 const terrain = buildTerrain(scene, world);
 const props = buildProps(scene, world);
+const water = buildWater(scene, world);
 const effects = createEffects(scene, $('lens'));
 const audio = createAudio();
 
@@ -47,12 +48,12 @@ const audio = createAudio();
   scene.environmentIntensity = 0.55;
 }
 
-const post = createPost(renderer, scene, camera);
+const post = createPost(renderer, scene, camera, sun);
 
 const stage = $('stage');
 function resize() {
   const w = stage.clientWidth, h = stage.clientHeight;
-  renderer.setPixelRatio(Math.min(devicePixelRatio, 2) * opt.scale);
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 2) * opt.scale * ease.scale);
   renderer.setSize(w, h, false);
   camera.aspect = w / h;
   camera.updateProjectionMatrix();
@@ -60,6 +61,26 @@ function resize() {
   $('lens').height = h;
 }
 new ResizeObserver(resize).observe(stage);
+
+/** Steps the picture down when the graphics card cannot keep up, and undoes it if a frame limit was the real reason. */
+const EASE = [{ scale: 0.85 }, { rays: false }, { ao: false }, { scale: 0.7 }, { water: false }, { scale: 0.55 }];
+let ease = { scale: 1 }, easeLevel = 0, slowFrames = [], lastFps = 0, noGain = 0;
+function watchSpeed(raw) {
+  if (!opt.autoRes || state.mode !== 'race' || raw > 0.5 || noGain > 1 || easeLevel >= EASE.length) return;
+  slowFrames.push(raw);
+  const total = slowFrames.reduce((a, b) => a + b, 0);
+  if (total < 2.5) return;
+  const fps = slowFrames.length / total;
+  slowFrames = [];
+  if (lastFps) noGain = fps > 27 && fps < lastFps * 1.05 ? noGain + 1 : 0;
+  if (noGain > 1) { ease = { scale: 1 }; applySettings(); return; } // something else sets the pace, such as a 30 fps limit
+  lastFps = 0;
+  if (fps > 47) return;
+  lastFps = fps;
+  const step = EASE[easeLevel++];
+  ease = { ...ease, ...step };
+  if ('scale' in step) resize(); else applySettings();
+}
 
 function applySettings(key) {
   if (key === 'renderer') { location.reload(); return; }
@@ -69,8 +90,11 @@ function applySettings(key) {
   props.setQuality(opt);
   camera.far = Math.max(600, opt.distance * 1.6);
   sky.scale.setScalar(camera.far * 0.9);
-  scene.fog.density = 2.6 / opt.distance;
-  if (!key || ['preset', 'aa', 'blur', 'bloom'].includes(key)) post.build(opt);
+  setHaze(2.6 / opt.distance);
+  if (key && key in opt && !['volume', 'fps', 'guide', 'splatter', 'shake'].includes(key)) { ease = { scale: 1 }; easeLevel = noGain = lastFps = 0; }
+  const now = { ...opt, ...ease };
+  water.setReflections(now.water);
+  if (!key || ['preset', 'aa', 'blur', 'bloom', 'ao', 'rays', 'shadows', 'autoRes'].includes(key)) post.build(now);
   audio.setVolume(opt.volume);
   $('fps').hidden = !opt.fps;
   if (!opt.splatter) effects.wipe();
@@ -117,7 +141,7 @@ function shadowReach(metres) {
 }
 
 function gridUp() {
-  shadowReach(state.mode === 'menu' ? 5 : 40);
+  shadowReach(state.mode === 'menu' ? 5 : 34);
 
   restoreRider();
   player.reset(world.wrap(-13), 0);
@@ -209,17 +233,18 @@ function recover() {
   snapCamera();
 }
 
-const input = createInput((action) => {
+const act = (action) => {
   if (action === 'reset') recover();
   else if (action === 'camera') state.camMode = (state.camMode + 1) % 3;
-  else if (action === 'mute') audio.toggleMute();
+  else if (action === 'mute') $('sound-button').dataset.icon = audio.toggleMute() ? 'muted' : 'sound';
   else if (action === 'menu') {
     if (!$('settings').hidden) closeSettings();
     else if (!$('controls').hidden) closeControls();
     else if (state.mode === 'menu') return;
     else togglePause();
   }
-});
+};
+const input = createInput(act);
 
 function togglePause() {
   if (state.mode === 'race' || state.mode === 'countdown') {
@@ -265,6 +290,7 @@ function collide() {
 let controls = { throttle: 0, brake: 0, steer: 0, lean: 0, boost: false };
 function simulate(dt) {
   const racing = state.mode === 'race';
+  controls.guide = opt.guide ? guideTo(player, world, state.s) : 0;
   const locked = !racing || player.crashed;
   player.step(dt, locked ? { throttle: 0, brake: 1, steer: 0, lean: 0, parked: true } : controls);
   if (state.mode === 'countdown' || state.mode === 'menu') player.vel.set(0, player.vel.y, 0);
@@ -340,6 +366,7 @@ function finish() {
 // ---------- camera ----------
 const camPos = new THREE.Vector3(), camLook = new THREE.Vector3(), want = new THREE.Vector3();
 const heading = new THREE.Vector3(0, 0, 1), dir = new THREE.Vector3();
+let camRise = 0, camTilt = 0;
 function updateCamera(dt, snap) {
   const spec = player.spec;
   if (state.mode === 'menu') {
@@ -351,19 +378,20 @@ function updateCamera(dt, snap) {
     camLook.y += 0.2;
   } else {
     dir.set(0, 0, 1).applyQuaternion(player.quat);
-    if (player.vel.lengthSq() > 16 && player.speed > 0) dir.lerp(want.copy(player.vel).normalize(), 0.65);
+    if (player.vel.lengthSq() > 16 && player.speed > 0) dir.lerp(want.copy(player.vel).normalize(), 0.6);
     dir.y = 0;
-    if (dir.lengthSq() > 0.01 && !player.crashed) heading.lerp(dir.normalize(), snap ? 1 : 1 - Math.exp(-dt * 4)).normalize();
-    const cine = state.camMode === 2;
-    const dist = [3.9, 2.7, 8][state.camMode];
-    const height = [1.6, 1.3, 1.1][state.camMode];
-    want.copy(player.pos).addScaledVector(heading, -dist);
-    if (cine) want.addScaledVector(dir.set(-heading.z, 0, heading.x), dist * 0.75);
-    want.y = Math.max(want.y + height, world.heightAt(want.x, want.z) + 0.8);
-    camPos.lerp(want, snap ? 1 : 1 - Math.exp(-dt * 9));
-    want.copy(player.pos).addScaledVector(heading, 2);
-    want.y += 0.75;
-    camLook.lerp(want, snap ? 1 : 1 - Math.exp(-dt * 14));
+    if (dir.lengthSq() > 0.01 && !player.crashed) heading.lerp(dir.normalize(), snap ? 1 : 1 - Math.exp(-dt * 7)).normalize();
+    // Fixed to the bike, so it stays just as close flat out as it is on the start line. Only height is smoothed.
+    const cine = state.camMode === 2, pace = clamp(Math.abs(player.speed) / spec.top, 0, 1.3);
+    const dist = [2.35, 4, 6][state.camMode] + spec.base * 0.35 + pace * 0.3;
+    const height = [1.2, 1.55, 0.9][state.camMode];
+    camRise = snap ? player.pos.y : lerp(camRise, player.pos.y, 1 - Math.exp(-dt * 11));
+    camRise = clamp(camRise, player.pos.y - 0.6, player.pos.y + 0.6);
+    camPos.copy(player.pos).addScaledVector(heading, cine ? -dist * 0.55 : -dist);
+    if (cine) camPos.addScaledVector(dir.set(-heading.z, 0, heading.x), dist * 0.85);
+    camPos.y = Math.max(camRise + height, world.heightAt(camPos.x, camPos.z) + 0.55);
+    camLook.copy(player.pos).addScaledVector(heading, cine ? 0.6 : 3);
+    camLook.y = camRise + [0.62, 0.7, 0.3][state.camMode];
   }
   camera.position.copy(camPos);
   state.shake *= Math.exp(-dt * 5);
@@ -371,8 +399,9 @@ function updateCamera(dt, snap) {
   camera.position.x += (Math.random() - 0.5) * rough;
   camera.position.y += (Math.random() - 0.5) * rough;
   camera.lookAt(camLook);
+  if (state.mode !== 'menu') camera.rotateZ((camTilt = lerp(camTilt, state.camMode === 2 ? 0 : player.lean * 0.11, 1 - Math.exp(-dt * 6))));
   const fast = clamp(Math.abs(player.speed) / spec.top, 0, 1.3);
-  camera.fov = lerp(camera.fov, state.mode === 'menu' ? 42 : 60 + fast * 16, snap ? 1 : 1 - Math.exp(-dt * 4));
+  camera.fov = lerp(camera.fov, state.mode === 'menu' ? 42 : 62 + fast * 14, snap ? 1 : 1 - Math.exp(-dt * 4));
   // the menu keeps the bike clear of the buttons
   if (state.mode === 'menu') camera.setViewOffset(stage.clientWidth, stage.clientHeight, -stage.clientWidth * 0.16, stage.clientHeight * 0.1, stage.clientWidth, stage.clientHeight);
   else camera.clearViewOffset();
@@ -483,10 +512,12 @@ function frame(now) {
     if (state.mode !== 'menu') updateHud(dt);
   }
 
-  sun.position.copy(player.pos).addScaledVector(SUN_DIR, 90);
-  sun.target.position.copy(player.pos);
+  // the shadow map covers what is ahead, where it can be seen
+  follow(state.mode === 'menu' ? player.pos : want.copy(player.pos).addScaledVector(heading, 22));
   sky.position.copy(camera.position);
   props.cull(camera.position);
+  water.update(camera.position);
+  watchSpeed(raw);
   post.render(now, rush);
 }
 
@@ -512,7 +543,9 @@ $('settings-back').addEventListener('click', closeSettings);
 settings.mount($('options'), applySettings);
 $('gpu').textContent = `${gpu.api}${gpu.name ? ' · ' + gpu.name : ''}`;
 $('gpu-warning').hidden = !gpu.software;
-$('pause-button').addEventListener('click', togglePause);
+for (const [id, action] of [['pause-button', 'menu'], ['camera-button', 'camera'], ['reset-button', 'reset'], ['sound-button', 'mute']]) {
+  $(id).addEventListener('click', () => { act(action); $(id).blur(); });
+}
 if (touch) document.body.classList.add('touch');
 applySettings();
 

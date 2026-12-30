@@ -1,19 +1,30 @@
 // Sky, lights, terrain mesh with live ruts, puddle water, trees and trackside props.
 import * as THREE from 'three';
 import {
-  Fn, texture, attribute, positionLocal, positionWorld, vec2, vec3, float, mix, smoothstep, max, pow, dot,
-  normalize, bumpMap, color as colorUniform, mx_fractal_noise_float,
+  Fn, texture, attribute, positionLocal, positionWorld, cameraPosition, normalWorld, normalWorldGeometry, cameraViewMatrix,
+  vec2, vec3, vec4, float, mix, smoothstep, max, min, pow, dot, exp, normalize, reflect, reflector, uniform, time, fog,
+  color as colorUniform, mx_fractal_noise_float,
 } from 'three/tsl';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { N, CELL, HALF, SIZE, TRACK_WIDTH } from './world.js';
-import { fbm, noise, rng, lerp, smooth, clamp } from './noise.js';
+import { fbm, noise, rng, smooth } from './noise.js';
+import { groundMaps } from './textures.js';
 
 export const SUN_DIR = new THREE.Vector3(-0.55, 0.42, 0.35).normalize();
 const HORIZON = new THREE.Color(0xc4a183);
+const sunDir = vec3(SUN_DIR.x, SUN_DIR.y, SUN_DIR.z);
+const maps = groundMaps();
+
+/** Light coming through leaves and grass when the sun is behind them (a cheap stand-in for subsurface scattering). */
+const glowThrough = (tint, strength) => {
+  const view = normalize(positionWorld.sub(cameraPosition));
+  const through = pow(max(dot(view, normalize(sunDir.add(normalWorld.mul(0.35)))), 0), 3.5);
+  return vec3(tint.r, tint.g, tint.b).mul(through.mul(strength));
+};
 
 export function buildSky(scene) {
   const material = new THREE.MeshBasicNodeMaterial({ side: THREE.BackSide, depthWrite: false, fog: false });
-  const sunDir = vec3(SUN_DIR.x, SUN_DIR.y, SUN_DIR.z), horizon = colorUniform(HORIZON);
+  const horizon = colorUniform(HORIZON);
   material.colorNode = Fn(() => {
     const d = normalize(positionLocal);
     const y = max(d.y, 0);
@@ -30,7 +41,21 @@ export function buildSky(scene) {
   const sky = new THREE.Mesh(new THREE.SphereGeometry(1, 32, 20), material);
   sky.frustumCulled = false;
   scene.add(sky);
-  scene.fog = new THREE.FogExp2(HORIZON.clone().multiplyScalar(0.82), 0.0058);
+  // Fog with body: thick near the ground, drifting, and glowing towards the sun.
+  const density = uniform(0.0058);
+  scene.fogNode = Fn(() => {
+    const ray = positionWorld.sub(cameraPosition), far = ray.length(), way = ray.div(far.max(0.001));
+    const haze = float(1).sub(exp(density.mul(far).pow(2).negate()));
+    // exponential height fog, integrated along the view ray
+    const fall = float(0.22), rise = way.y.mul(fall), climb = rise.abs().max(0.0005).mul(rise.lessThan(0).select(-1, 1));
+    const drift = texture(maps.surface, positionWorld.xz.mul(0.011).add(vec2(time.mul(0.006), time.mul(0.0035)))).a;
+    const mist = exp(cameraPosition.y.add(1.5).mul(fall).negate().min(1.2)).mul(float(1).sub(exp(climb.mul(far).negate().clamp(-20, 12)))).div(climb).max(0)
+      .mul(density).mul(drift.mul(1.7)).mul(smoothstep(4, 40, far));
+    const amount = float(1).sub(float(1).sub(haze).mul(exp(mist.negate()))).clamp(0, 1);
+    const glow = pow(max(dot(way, sunDir), 0), 5);
+    const shade = mix(vec3(HORIZON.r, HORIZON.g, HORIZON.b).mul(0.8), vec3(1.15, 0.72, 0.4), glow.mul(0.75));
+    return fog(shade, amount);
+  })();
 
   const hemi = new THREE.HemisphereLight(0x8fa9d6, 0x3a2a1c, 1.15);
   const sun = new THREE.DirectionalLight(0xffc28a, 3.4);
@@ -39,38 +64,22 @@ export function buildSky(scene) {
   Object.assign(sun.shadow.camera, { left: -45, right: 45, top: 45, bottom: -45, near: 1, far: 220 });
   sun.shadow.bias = -0.0004;
   sun.shadow.normalBias = 0.04;
+  sun.shadow.radius = 2.6; // soft edges
   scene.add(hemi, sun, sun.target);
-  return { sky, sun, hemi };
-}
-
-/** Tileable grit used as a bump map and roughness variation. */
-function gritTexture() {
-  const size = 256, canvas = document.createElement('canvas');
-  canvas.width = canvas.height = size;
-  const ctx = canvas.getContext('2d'), img = ctx.createImageData(size, size), r = rng(7);
-  for (let y = 0; y < size; y++) {
-    for (let x = 0; x < size; x++) {
-      // blend four offset samples so the tile has no seam
-      const u = x / size, v = y / size;
-      const s = (a, b) => fbm(a * 14 + 5, b * 14 + 9, 4);
-      const t = lerp(lerp(s(u, v), s(u - 1, v), u), lerp(s(u, v - 1), s(u - 1, v - 1), u), v);
-      const c = clamp(t * 270 + (r() - 0.5) * 55, 0, 255);
-      const i = (y * size + x) * 4;
-      img.data[i] = img.data[i + 1] = img.data[i + 2] = c;
-      img.data[i + 3] = 255;
-    }
-  }
-  ctx.putImageData(img, 0, 0);
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
-  tex.anisotropy = 8;
-  return tex;
+  /** Keeps the shadow map around `focus`, moved in whole texels so that edges do not shimmer. */
+  const side = new THREE.Vector3().crossVectors(new THREE.Vector3(0, 1, 0), SUN_DIR).normalize(), over = new THREE.Vector3().crossVectors(SUN_DIR, side);
+  const follow = (focus) => {
+    const texel = (sun.shadow.camera.right - sun.shadow.camera.left) / sun.shadow.mapSize.x, at = sun.target.position;
+    at.set(0, 0, 0);
+    for (const [axis, size] of [[side, texel], [over, texel], [SUN_DIR, 1]]) at.addScaledVector(axis, Math.round(focus.dot(axis) / size) * size);
+    sun.position.copy(at).addScaledVector(SUN_DIR, 90);
+  };
+  return { sky, sun, hemi, follow, setHaze: (v) => { density.value = v; } };
 }
 
 export function buildTerrain(scene, world) {
   const CHUNK = 55;
   const chunks = [];
-  const grit = gritTexture();
 
   // tyre ruts are painted into a mask: darker, wetter ground where wheels have been
   let RUT = 2048;
@@ -85,17 +94,39 @@ export function buildTerrain(scene, world) {
 
   const material = new THREE.MeshStandardNodeMaterial({ vertexColors: true, metalness: 0 });
   const ground = positionWorld.xz;
-  const rut = texture(rutTex, ground.div(SIZE).add(0.5)).r;
-  const g1 = texture(grit, ground.mul(0.19)).r;
-  const g2 = texture(grit, ground.mul(0.027)).r;
-  const wetness = attribute('wet', 'float').mul(0.85).add(rut.mul(0.6)).add(smoothstep(0.56, 0.7, g2).mul(0.35)).clamp(0, 1);
+  // the same maps at three sizes, turned against each other so the repeat never shows
+  const turned = vec2(ground.x.mul(0.8).sub(ground.y.mul(0.6)), ground.x.mul(0.6).add(ground.y.mul(0.8)));
+  const near = texture(maps.relief, ground.mul(0.42)), mid = texture(maps.earth, turned.mul(0.105)), skin = texture(maps.surface, ground.mul(0.42));
+  const wide = texture(maps.surface, turned.mul(0.017)).a;
+  const rutUv = ground.div(SIZE).add(0.5), reach = 0.16 / SIZE;
+  const rut = texture(rutTex, rutUv).r;
+  const rutSlope = vec2(
+    texture(rutTex, rutUv.sub(vec2(reach, 0))).r.sub(texture(rutTex, rutUv.add(vec2(reach, 0))).r),
+    texture(rutTex, rutUv.sub(vec2(0, reach))).r.sub(texture(rutTex, rutUv.add(vec2(0, reach))).r));
+  // how deep this point lies under standing water (negative above it)
+  const deep = attribute('pool', 'float').sub(positionWorld.y), under = smoothstep(0, 0.05, deep), shore = smoothstep(-0.2, 0.01, deep);
+  const wetness = attribute('wet', 'float').mul(0.8).add(rut.mul(0.55)).add(smoothstep(0.55, 0.72, wide).mul(0.3)).add(shore.mul(0.5)).clamp(0, 1);
+  const cavity = near.b.mul(mid.b.mul(0.5).add(0.5));
+  // two drifting layers of the same pattern; only their overlap is bright, which is how caustics dance
+  const dance = min(
+    texture(maps.surface, ground.mul(0.36).add(vec2(time.mul(0.021), time.mul(0.013)))).b,
+    texture(maps.surface, turned.mul(0.29).sub(vec2(time.mul(0.017), time.mul(0.022)))).b);
+  const caustics = dance.mul(under).mul(exp(deep.max(0).mul(-3.2))).mul(5);
+  const stone = skin.g.mul(float(1).sub(wetness.mul(0.6)));
   // multiplies the vertex colour
-  material.colorNode = vec3(g1.mul(0.9).add(0.55).mul(g2.mul(0.5).add(0.75)).mul(float(1).sub(wetness.mul(0.45))));
-  material.roughnessNode = mix(float(0.96), float(0.16),
-    smoothstep(0.25, 0.95, wetness).mul(smoothstep(0.25, 0.6, float(1).sub(g1))));
-  material.normalNode = bumpMap(texture(grit, ground.mul(0.08)), float(3.5));
+  const tone = vec3(near.a.mul(0.95).add(0.5).mul(mid.a.mul(0.7).add(0.62)).mul(wide.mul(0.5).add(0.75)));
+  material.colorNode = mix(tone, vec3(1.1, 1.24, 1.42).mul(near.a.add(0.3)), stone.mul(0.42))
+    .mul(float(1).sub(wetness.mul(0.5))).mul(cavity.mul(0.55).add(0.45)).mul(caustics.add(1));
+  material.aoNode = cavity;
+  // water fills the low spots first, so those turn glossy while the lumps stay matt
+  const puddled = smoothstep(0.42, 1.05, wetness.add(float(0.45).sub(near.a).mul(0.9)));
+  material.roughnessNode = mix(skin.r.mul(0.35).add(0.62), float(0.3), puddled);
+  material.normalNode = Fn(() => {
+    const slope = near.rg.sub(0.502).mul(1.7).add(mid.rg.sub(0.502).mul(1.5)).mul(float(1).sub(puddled.mul(0.62))).add(rutSlope.mul(0.55));
+    return cameraViewMatrix.mul(vec4(normalize(normalWorldGeometry.add(vec3(slope.x, 0, slope.y))), 0)).xyz.normalize();
+  })();
 
-  const dirt = new THREE.Color(0x6e4a2c), mudC = new THREE.Color(0x35200f), grass = new THREE.Color(0x4a5424);
+  const dirt = new THREE.Color(0x6b4c33), mudC = new THREE.Color(0x35200f), grass = new THREE.Color(0x4a5424);
   const dry = new THREE.Color(0x8a7040), rock = new THREE.Color(0x5b534a), c = new THREE.Color();
 
   for (let cz = 0; cz < (N - 1) / CHUNK; cz++) {
@@ -105,7 +136,7 @@ export function buildTerrain(scene, world) {
       geo.rotateX(-Math.PI / 2);
       geo.translate((x0 + CHUNK / 2) * CELL - HALF, 0, (z0 + CHUNK / 2) * CELL - HALF);
       const pos = geo.attributes.position;
-      const colors = new Float32Array(pos.count * 3), wet = new Float32Array(pos.count);
+      const colors = new Float32Array(pos.count * 3), wet = new Float32Array(pos.count), pool = new Float32Array(pos.count);
       const indices = new Int32Array(pos.count);
       for (let i = 0; i < pos.count; i++) {
         const gx = Math.round((pos.getX(i) + HALF) / CELL), gz = Math.round((pos.getZ(i) + HALF) / CELL);
@@ -120,9 +151,11 @@ export function buildTerrain(scene, world) {
         c.multiplyScalar(0.85 + noise(wx * 0.7, wz * 0.7) * 0.3);
         c.toArray(colors, i * 3);
         wet[i] = world.mud[k];
+        pool[i] = world.pool[k];
       }
       geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
       geo.setAttribute('wet', new THREE.BufferAttribute(wet, 1));
+      geo.setAttribute('pool', new THREE.BufferAttribute(pool, 1));
       geo.computeVertexNormals();
       const mesh = new THREE.Mesh(geo, material);
       mesh.receiveShadow = true;
@@ -214,6 +247,8 @@ function banner(text, width) {
   return new THREE.Mesh(new THREE.PlaneGeometry(width, width * 0.156), new THREE.MeshStandardMaterial({ map: tex, side: THREE.DoubleSide }));
 }
 
+const leaves = (material, tint, strength) => { material.emissiveNode = glowThrough(tint, strength); return material; };
+
 export function buildProps(scene, world) {
   const r = rng(42), o = new THREE.Object3D(), col = new THREE.Color();
   const CELLS = 4;
@@ -264,7 +299,7 @@ export function buildProps(scene, world) {
   const trunkGeo = new THREE.CylinderGeometry(0.16, 0.34, 3.4, 6);
   trunkGeo.translate(0, 1.5, 0);
   const trunks = [];
-  scatter('tree', pine, new THREE.MeshStandardMaterial({ roughness: 0.95, side: THREE.DoubleSide, flatShading: true }), 1100, TRACK_WIDTH + 2, 999, (x, y, z) => {
+  scatter('tree', pine, leaves(new THREE.MeshStandardNodeMaterial({ roughness: 0.95, side: THREE.DoubleSide, flatShading: true }), new THREE.Color(0.5, 0.42, 0.07), 0.55), 1100, TRACK_WIDTH + 2, 999, (x, y, z) => {
     o.position.set(x, y - 0.2, z);
     o.rotation.set((r() - 0.5) * 0.08, r() * 6, (r() - 0.5) * 0.08);
     o.scale.setScalar(0.7 + r() * 0.9);
@@ -283,12 +318,23 @@ export function buildProps(scene, world) {
     cells.push({ mesh, full: c.full, kind: 'trunk', x: c.x, z: c.z });
   }
 
-  scatter('rock', new THREE.DodecahedronGeometry(1, 0), new THREE.MeshStandardMaterial({ roughness: 0.9 }), 500, TRACK_WIDTH, 80, (x, y, z) => {
-    o.position.set(x, y, z);
-    o.rotation.set(r() * 3, r() * 6, r() * 3);
-    const s = 0.2 + r() * r() * 1.8;
-    o.scale.set(s, s * 0.65, s * 1.2);
-    col.setHSL(0.07, 0.12, 0.16 + r() * 0.18);
+  // boulders: knocked-about spheres, with cracks and lichen from the ground maps
+  const rockGeo = new THREE.IcosahedronGeometry(1, 3), rp = rockGeo.attributes.position;
+  for (let i = 0; i < rp.count; i++) {
+    const [x, y, z] = [rp.getX(i), rp.getY(i), rp.getZ(i)], k = 0.55 + fbm(x * 1.3 + 9, y * 1.3 + z * 1.7 + 4, 3) * 0.95;
+    rp.setXYZ(i, Math.round(x * k * 4.5) / 9 + x * k * 0.5, y * k, Math.round(z * k * 4.5) / 9 + z * k * 0.5);
+  }
+  rockGeo.computeVertexNormals();
+  const rockMat = new THREE.MeshStandardNodeMaterial({ roughness: 0.92 });
+  const face = texture(maps.earth, vec2(positionWorld.x.add(positionWorld.z), positionWorld.y.mul(1.3).add(positionWorld.z.mul(0.4))).mul(0.5));
+  rockMat.colorNode = mix(vec3(face.a.mul(1.5).add(0.2)), vec3(0.75, 0.85, 0.4), smoothstep(0.35, 0.9, normalWorldGeometry.y).mul(smoothstep(0.42, 0.6, face.a)).mul(0.6)).mul(face.b);
+  rockMat.normalNode = cameraViewMatrix.mul(vec4(normalize(normalWorldGeometry.add(vec3(face.r.sub(0.502), face.g.sub(0.502), face.r.sub(face.g)).mul(1.8))), 0)).xyz.normalize();
+  scatter('rock', rockGeo, rockMat, 420, TRACK_WIDTH, 80, (x, y, z) => {
+    const s = 0.25 + r() * r() * 1.8;
+    o.position.set(x, y - s * 0.12, z); // sunk in a little
+    o.rotation.set((r() - 0.5) * 0.7, r() * 6, (r() - 0.5) * 0.7);
+    o.scale.set(s, s * 0.8, s * 1.2);
+    col.setHSL(0.08, 0.1, 0.12 + r() * 0.1);
   }, true);
 
   const pebbleGeo = new THREE.DodecahedronGeometry(1, 0);
@@ -307,29 +353,38 @@ export function buildProps(scene, world) {
   scene.add(pebbles);
 
   // grass tufts
-  const blade = new THREE.ConeGeometry(0.09, 0.55, 4);
-  blade.translate(0, 0.25, 0);
-  scatter('grass', blade, new THREE.MeshStandardMaterial({ roughness: 1 }), 9000, TRACK_WIDTH * 0.8, 45, (x, y, z) => {
+  const points = [], ups = [];
+  for (let i = 0; i < 9; i++) {
+    const a = r() * 6.28, out = r() * 0.13, x = Math.cos(a) * out, z = Math.sin(a) * out, turn = r() * 6.28, w = 0.016 + r() * 0.012;
+    const wx = Math.cos(turn) * w, wz = Math.sin(turn) * w, tall = 0.3 + r() * 0.35, bx = Math.cos(a) * tall * 0.35, bz = Math.sin(a) * tall * 0.35;
+    const mid = [x + bx * 0.35, tall * 0.6, z + bz * 0.35], tip = [x + bx, tall, z + bz];
+    points.push(x - wx, 0, z - wz, x + wx, 0, z + wz, mid[0] + wx, mid[1], mid[2] + wz, x - wx, 0, z - wz, mid[0] + wx, mid[1], mid[2] + wz, mid[0] - wx, mid[1], mid[2] - wz, mid[0] - wx, mid[1], mid[2] - wz, mid[0] + wx, mid[1], mid[2] + wz, ...tip);
+    for (let k = 0; k < 9; k++) ups.push(Math.cos(a) * 0.3, 0.95, Math.sin(a) * 0.3);
+  }
+  const blade = new THREE.BufferGeometry();
+  blade.setAttribute('position', new THREE.Float32BufferAttribute(points, 3));
+  blade.setAttribute('normal', new THREE.Float32BufferAttribute(ups, 3));
+  scatter('grass', blade, leaves(new THREE.MeshStandardNodeMaterial({ roughness: 1, side: THREE.DoubleSide }), new THREE.Color(0.42, 0.36, 0.07), 0.5), 15000, TRACK_WIDTH * 0.72, 40, (x, y, z) => {
     o.position.set(x, y - 0.05, z);
-    o.rotation.set((r() - 0.5) * 0.5, r() * 6, (r() - 0.5) * 0.5);
-    o.scale.set(1 + r(), 0.6 + r(), 1 + r());
-    col.setHSL(0.13 + r() * 0.1, 0.45, 0.14 + r() * 0.14);
+    o.rotation.set((r() - 0.5) * 0.3, r() * 6, (r() - 0.5) * 0.3);
+    const g = 1.1 + r() * 1.3;
+    o.scale.set(g * 1.3, g * (0.7 + r() * 0.5), g * 1.3);
+    col.setHSL(0.15 + r() * 0.09, 0.42, 0.07 + r() * 0.08);
   }, false);
 
   // course markers along both edges
-  const tyreGeo = new THREE.TorusGeometry(0.42, 0.18, 8, 14);
-  tyreGeo.rotateX(Math.PI / 2);
+  const tyreGeo = new THREE.TorusGeometry(0.36, 0.17, 10, 20);
   const tyres = new THREE.InstancedMesh(tyreGeo, new THREE.MeshStandardMaterial({ roughness: 0.85 }), 220);
   let t = 0;
   for (let s = 0; s < world.length && t < 219; s += 12) {
     for (const side of [-1, 1]) {
-      const { pos } = world.pointAt(s, side * TRACK_WIDTH * 0.68);
-      o.position.set(pos.x, pos.y + 0.18, pos.z);
-      o.rotation.set(0, 0, 0);
+      const { pos, tan } = world.pointAt(s, side * TRACK_WIDTH * 0.68);
+      o.position.set(pos.x, pos.y + 0.12, pos.z); // half buried, standing along the edge
+      o.rotation.set((r() - 0.5) * 0.3, Math.atan2(tan.x, tan.z) + Math.PI / 2 + (r() - 0.5) * 0.5, 0);
       o.scale.setScalar(1);
       o.updateMatrix();
       tyres.setMatrixAt(t, o.matrix);
-      tyres.setColorAt(t, col.set((t >> 1) % 2 ? 0xd9d2c4 : 0xc2410c));
+      tyres.setColorAt(t, col.set((t >> 1) % 2 ? 0xb9b2a4 : 0xa83a0c));
       t++;
     }
   }
@@ -363,22 +418,6 @@ export function buildProps(scene, world) {
   gate(world.length * 0.475, 'SEND IT');
   gate(world.length * 0.845, 'THE SWAMP');
 
-  // standing water in the deepest part of each mud pit
-  const water = new THREE.MeshStandardMaterial({ color: 0x241708, roughness: 0.04, metalness: 0.75, transparent: true, opacity: 0.82 });
-  for (const m of world.MUD) {
-    for (let i = 0; i < 7; i++) {
-      const s = m.at * world.length + (r() - 0.5) * m.len * 0.6;
-      const { pos } = world.pointAt(s, (r() - 0.5) * TRACK_WIDTH * 0.7);
-      const disc = new THREE.Mesh(new THREE.CircleGeometry(1.2 + r() * 2.2, 18), water);
-      disc.rotation.x = -Math.PI / 2;
-      disc.position.set(pos.x, pos.y + 0.05 + i * 0.002, pos.z);
-      disc.scale.y = 0.55 + r() * 0.5;
-      disc.rotation.z = r() * 6;
-      disc.receiveShadow = true;
-      scene.add(disc);
-    }
-  }
-
   let distance = 480;
   return {
     setQuality(q) {
@@ -392,6 +431,63 @@ export function buildProps(scene, world) {
         const d = Math.hypot(c.x - camera.x, c.z - camera.z);
         c.mesh.visible = d < (c.kind === 'grass' ? distance * 0.35 : distance) + SIZE / CELLS * 0.75;
       }
+    },
+  };
+}
+
+/** Standing water in the mud pits: rippling, see-through at the edges, mirroring the real scene when `planar` is on. */
+export function buildWater(scene, world) {
+  const mirror = new THREE.Object3D(); // the plane being mirrored; follows whichever pool is nearest
+  mirror.rotateX(-Math.PI / 2);
+  scene.add(mirror);
+  const make = (planar) => {
+    const material = new THREE.MeshBasicNodeMaterial({ transparent: true, depthWrite: false });
+    const flat = positionWorld.xz, depth = attribute('depth', 'float');
+    const wave = (scale, dx, dz) => texture(maps.earth, flat.mul(scale).add(vec2(time.mul(dx), time.mul(dz)))).rg.sub(0.502);
+    const ripple = wave(0.11, 0.012, 0.008).add(wave(0.23, -0.015, 0.011)).mul(0.16);
+    const view = normalize(positionWorld.sub(cameraPosition)), n = normalize(vec3(ripple.x, 1, ripple.y));
+    const facing = max(dot(view.negate(), n), 0), fresnel = pow(float(1).sub(facing), 4).mul(0.9).add(0.08);
+    const bounce = reflect(view, n);
+    let seen = mix(vec3(HORIZON.r, HORIZON.g, HORIZON.b).mul(0.8), vec3(0.16, 0.2, 0.28), pow(max(bounce.y, 0), 0.5));
+    if (planar) {
+      const image = reflector({ target: mirror, resolutionScale: 0.5, bounces: false });
+      image.uvNode = image.uvNode.add(ripple.mul(0.55));
+      seen = image.rgb;
+    }
+    const glint = pow(max(dot(bounce, sunDir), 0), 380).mul(9).add(pow(max(dot(bounce, sunDir), 0), 24).mul(0.25));
+    const murk = mix(vec3(0.105, 0.066, 0.034), vec3(0.05, 0.03, 0.015), smoothstep(0.02, 0.25, depth));
+    material.colorNode = mix(murk, seen, fresnel).add(vec3(1, 0.72, 0.42).mul(glint));
+    material.opacityNode = smoothstep(0, 0.035, depth).mul(max(mix(float(0.42), float(0.9), smoothstep(0, 0.22, depth)), fresnel));
+    return material;
+  };
+  const plain = make(false);
+  let planar = null, wanted = false;
+  const sheets = world.pools.map((p) => {
+    const xs = 40, zs = Math.ceil(p.len * 2.4), geo = new THREE.PlaneGeometry(1, 1, xs, zs), pos = geo.attributes.position, depth = new Float32Array(pos.count);
+    for (let i = 0; i < pos.count; i++) {
+      const at = world.pointAt(p.s + pos.getY(i) * p.len * 1.2, pos.getX(i) * TRACK_WIDTH * 1.3).pos;
+      depth[i] = p.level - at.y;
+      pos.setXYZ(i, at.x, p.level, at.z);
+    }
+    geo.setAttribute('depth', new THREE.BufferAttribute(depth, 1));
+    geo.deleteAttribute('normal');
+    geo.computeBoundingSphere();
+    const mesh = new THREE.Mesh(geo, plain);
+    mesh.renderOrder = 1;
+    scene.add(mesh);
+    return { mesh, p };
+  });
+  return {
+    setReflections(on) { wanted = on; if (on) planar ??= make(true); for (const s of sheets) s.mesh.material = plain; },
+    update(camera) {
+      if (!wanted) return;
+      let best = null, gap = 70;
+      for (const s of sheets) {
+        const d = s.mesh.geometry.boundingSphere.center.distanceTo(camera) - s.p.len * 0.6;
+        if (d < gap) { gap = d; best = s; }
+      }
+      for (const s of sheets) s.mesh.material = s === best ? planar : plain;
+      if (best) { mirror.position.y = best.p.level; mirror.position.x = camera.x; mirror.position.z = camera.z; mirror.updateMatrixWorld(); }
     },
   };
 }

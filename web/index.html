@@ -32,7 +32,12 @@
         <div><small>STYLE</small><b id="score">0</b></div>
       </div>
       <canvas id="map" width="160" height="160"></canvas>
-      <button id="pause-button">Pause</button>
+      <div id="tools">
+        <button id="sound-button" class="dirt round" data-icon="sound" data-bare="1">Sound</button>
+        <button id="camera-button" class="dirt round" data-icon="camera" data-bare="1">Change camera</button>
+        <button id="reset-button" class="dirt round" data-icon="reset" data-bare="1">Back to the track</button>
+        <button id="pause-button" class="dirt round" data-icon="pause" data-bare="1">Pause</button>
+      </div>
       <div id="live"></div>
       <div id="feed"></div>
       <div id="count"></div>
@@ -40,22 +45,28 @@
     </div>
 
     <div id="touch">
-      <button data-touch="left">LEFT</button><button data-touch="right">RIGHT</button>
-      <button data-touch="back">LEAN<br>BACK</button><button data-touch="fwd">LEAN<br>FWD</button>
-      <button data-touch="gas">GAS</button><button data-touch="brake">BRAKE</button><button data-touch="boost">BOOST</button>
+      <div id="steer" aria-label="Steer: slide your thumb left or right">
+        <button class="dirt round" data-icon="left" data-bare="1" tabindex="-1">Left</button>
+        <button class="dirt round" data-icon="right" data-bare="1" tabindex="-1">Right</button>
+      </div>
+      <button data-touch="back" class="dirt round" data-icon="back">Lift</button>
+      <button data-touch="fwd" class="dirt round" data-icon="fwd">Dip</button>
+      <button data-touch="gas" class="dirt round" data-icon="gas">Gas</button>
+      <button data-touch="brake" class="dirt round" data-icon="brake">Brake</button>
+      <button data-touch="boost" class="dirt round" data-icon="boost">Boost</button>
     </div>
 
     <main id="menu">
       <h1>Off-Road <span>Beasts</span></h1>
       <nav>
-        <button id="go" class="dirt big">Race</button>
-        <button id="open-settings" class="dirt">Settings</button>
-        <button id="open-controls" class="dirt">Controls</button>
+        <button id="go" class="dirt big" data-icon="flag">Race</button>
+        <button id="open-settings" class="dirt" data-icon="gear">Settings</button>
+        <button id="open-controls" class="dirt" data-icon="pad">Controls</button>
       </nav>
       <div id="picker">
-        <button id="previous" class="dirt arrow" data-mark="‹" aria-label="Previous bike">Previous bike</button>
+        <button id="previous" class="dirt round arrow" data-icon="left" data-bare="1">Previous bike</button>
         <div id="ride" aria-live="polite"><h2 id="ride-name"></h2><p id="ride-tag"></p><div id="stats"></div></div>
-        <button id="next" class="dirt arrow" data-mark="›" aria-label="Next bike">Next bike</button>
+        <button id="next" class="dirt round arrow" data-icon="right" data-bare="1">Next bike</button>
       </div>
     </main>
 
@@ -73,7 +84,8 @@
         <div class="panel-head"><h2>Controls</h2><button id="controls-back" class="dirt small">Done</button></div>
         <dl class="help keys">
           <dt>W S</dt><dd>Gas, brake and reverse</dd>
-          <dt>A D</dt><dd>Steer. In the air: whip, and let go before you land</dd>
+          <dt>A D</dt><dd>Steer. Brake or boost while turning to slide the back out</dd>
+          <dt>In the air</dt><dd>Steer to whip, and let go before you land</dd>
           <dt>Shift</dt><dd>Lean back: wheelie with gas, backflip in the air</dd>
           <dt>E</dt><dd>Lean forward</dd>
           <dt>Space</dt><dd>Boost</dd>
@@ -83,10 +95,10 @@
           <dt>P or Esc</dt><dd>Pause</dd>
         </dl>
         <dl class="help fingers">
-          <dt>Left, Right</dt><dd>Steer. In the air: whip, and let go before you land</dd>
-          <dt>Gas, Brake</dt><dd>Ride. Hold the brake when stopped to reverse</dd>
-          <dt>Lean back</dt><dd>Wheelie with gas, backflip in the air</dd>
-          <dt>Lean fwd</dt><dd>Bring the nose down</dd>
+          <dt>Arrows</dt><dd>Slide your thumb: further out turns harder. In the air: whip</dd>
+          <dt>Gas, Brake</dt><dd>Ride. Brake while turning to slide. Hold it when stopped to reverse</dd>
+          <dt>Lift</dt><dd>Wheelie with gas, backflip in the air</dd>
+          <dt>Dip</dt><dd>Bring the nose down</dd>
           <dt>Boost</dt><dd>Extra speed until the bar runs out</dd>
         </dl>
       </div>
@@ -95,16 +107,16 @@
 
     <div id="pause" class="sheet" hidden>
       <h2>Paused</h2>
-      <button id="resume" class="dirt">Resume</button>
-      <button id="restart" class="dirt">Restart</button>
-      <button id="pause-settings" class="dirt">Settings</button>
-      <button id="quit" class="dirt">Quit</button>
+      <button id="resume" class="dirt" data-icon="play">Resume</button>
+      <button id="restart" class="dirt" data-icon="reset">Restart</button>
+      <button id="pause-settings" class="dirt" data-icon="gear">Settings</button>
+      <button id="quit" class="dirt" data-icon="exit">Quit</button>
     </div>
     <div id="results" class="sheet" hidden>
       <h2 id="results-title"></h2>
       <dl id="results-body"></dl>
-      <button id="again" class="dirt">Race again</button>
-      <button id="to-menu" class="dirt">Menu</button>
+      <button id="again" class="dirt" data-icon="flag">Race again</button>
+      <button id="to-menu" class="dirt" data-icon="exit">Menu</button>
     </div>
     <div id="loading">Loading the mud…</div>
   </div>

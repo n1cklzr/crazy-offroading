@@ -1,7 +1,10 @@
 // WebGPU renderer (with automatic WebGL 2 fallback) and the post-processing chain.
 import * as THREE from 'three';
-import { pass, renderOutput, uniform, screenUV, vec2, vec3, vec4, float, mix, smoothstep, dot, fract, sin, Fn } from 'three/tsl';
+import { pass, renderOutput, uniform, screenUV, vec2, vec3, vec4, float, mix, screenSize, smoothstep, dot, fract, sin, Fn } from 'three/tsl';
 import { bloom } from 'three/examples/jsm/tsl/display/BloomNode.js';
+import { ao } from 'three/examples/jsm/tsl/display/GTAONode.js';
+import { godrays } from 'three/examples/jsm/tsl/display/GodraysNode.js';
+import { fxaa } from 'three/examples/jsm/tsl/display/FXAANode.js';
 
 const SOFTWARE = /swiftshader|llvmpipe|softpipe|software|basic render/i;
 
@@ -42,7 +45,15 @@ export async function describeGPU(renderer) {
   return { api: webgpu ? 'WebGPU' : 'WebGL 2', name, software: fallback || SOFTWARE.test(name) };
 }
 
-export function createPost(renderer, scene, camera) {
+/** Nine taps round each pixel, enough to hide the grain of the half-size effects. */
+const softened = (map) => Fn(() => {
+  const step = vec2(1).div(screenSize).mul(1.6);
+  let sum = map.sample(screenUV).r.mul(2);
+  for (const [x, y] of [[1, 0], [-1, 0], [0, 1], [0, -1], [1.4, 1.4], [-1.4, 1.4], [1.4, -1.4], [-1.4, -1.4]]) sum = sum.add(map.sample(screenUV.add(step.mul(vec2(x, y)))).r);
+  return sum.div(10);
+})();
+
+export function createPost(renderer, scene, camera, sun) {
   const time = uniform(0), rush = uniform(0);
   let pipeline = null, nodes = [];
 
@@ -51,8 +62,17 @@ export function createPost(renderer, scene, camera) {
     pipeline?.dispose?.();
     pipeline = new THREE.RenderPipeline(renderer);
     pipeline.outputColorTransform = false; // tone mapping happens before the grade
-    const scenePass = pass(scene, camera, { samples: quality.aa ? 4 : 0 });
-    const source = scenePass.getTextureNode();
+    if (quality.rays && quality.shadows > 0 && !sun.shadow.map) { // the light shafts need the shadow map to exist already
+      const small = new THREE.RenderTarget(8, 8);
+      renderer.setRenderTarget(small);
+      renderer.render(scene, camera);
+      renderer.setRenderTarget(null);
+      small.dispose();
+    }
+    // effects that read depth cannot work on a multisampled picture, so those smooth the edges afterwards instead
+    const rays = quality.rays && quality.shadows > 0, readsDepth = quality.ao || rays;
+    const scenePass = pass(scene, camera, { samples: quality.aa && !readsDepth ? 4 : 0 });
+    const source = scenePass.getTextureNode(), depth = readsDepth ? scenePass.getTextureNode('depth') : null;
     nodes = [scenePass];
 
     let color = source;
@@ -60,18 +80,39 @@ export function createPost(renderer, scene, camera) {
       // speed blur grows towards the edges only
       color = Fn(() => {
         const d = screenUV.sub(0.5);
-        const stride = d.mul(rush.mul(dot(d, d)).mul(0.06));
+        const stride = d.mul(rush.mul(dot(d, d)).mul(0.042));
         let sum = vec3(0);
         for (let i = 0; i < 5; i++) sum = sum.add(source.sample(screenUV.sub(stride.mul(float(i)))).rgb);
         return vec4(sum.div(5), 1);
       })();
     }
+    if (quality.ao) {
+      const shade = ao(depth, null, camera); // ambient occlusion: the dark in every gap and under every edge
+      shade.resolutionScale = 0.5;
+      shade.radius.value = 0.55;
+      shade.thickness.value = 0.7;
+      shade.scale.value = 1.15;
+      shade.samples.value = quality.preset === 'ultra' ? 16 : 10;
+      nodes.push(shade);
+      const soft = softened(shade.getTextureNode());
+      color = vec4(color.rgb.mul(mix(vec3(0.16, 0.13, 0.12), vec3(1), soft)), 1);
+    }
+    if (rays) {
+      const shafts = godrays(depth, camera, sun); // volumetric light: marches through the shadow map
+      shafts.raymarchSteps.value = quality.preset === 'ultra' ? 40 : 22;
+      shafts.density.value = 0.55;
+      shafts.maxDensity.value = 0.32;
+      shafts.distanceAttenuation.value = 1.2;
+      nodes.push(shafts);
+      color = vec4(color.rgb.add(vec3(1, 0.68, 0.4).mul(softened(shafts.getTextureNode())).mul(0.6)), 1);
+    }
     if (quality.bloom) {
-      const glow = bloom(source, 0.35, 0.5, 0.92);
+      const glow = bloom(source, 0.4, 0.55, 1.0);
       nodes.push(glow);
       color = color.add(glow);
     }
-    const mapped = renderOutput(color);
+    let mapped = renderOutput(color);
+    if (quality.aa && readsDepth) { mapped = fxaa(mapped); nodes.push(mapped); }
     pipeline.outputNode = Fn(() => {
       const d = screenUV.sub(0.5), r2 = dot(d, d);
       let c = mapped.rgb;

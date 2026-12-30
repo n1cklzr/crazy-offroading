@@ -7,31 +7,62 @@ const KEYS = {
 
 export function createInput(onAction) {
   const held = new Set(), touch = new Set();
+  let thumb = 0; // where the steering thumb is, -1 (left) to 1 (right)
   const actions = { KeyR: 'reset', KeyC: 'camera', KeyM: 'mute', Escape: 'menu', KeyP: 'menu' };
   addEventListener('keydown', (e) => {
     if (KEYS[e.code]) { held.add(e.code); if (!e.target.closest?.('button, select')) e.preventDefault(); }
     if (actions[e.code] && !e.repeat) onAction(actions[e.code]);
   });
   addEventListener('keyup', (e) => held.delete(e.code));
-  addEventListener('blur', () => { held.clear(); touch.clear(); });
+  addEventListener('blur', () => { held.clear(); touch.clear(); thumb = 0; });
 
-  for (const el of document.querySelectorAll('[data-touch]')) {
-    const name = el.dataset.touch;
-    const on = (e) => { e.preventDefault(); touch.add(name); el.classList.add('on'); };
-    const off = () => { touch.delete(name); el.classList.remove('on'); };
-    el.addEventListener('pointerdown', on);
-    for (const type of ['pointerup', 'pointercancel', 'pointerleave']) el.addEventListener(type, off);
-    el.addEventListener('contextmenu', (e) => e.preventDefault());
-  }
+  // Fingers are followed across the buttons, so a thumb can roll from gas to boost without lifting.
+  const root = document.getElementById('touch'), pad = document.getElementById('steer'), arrows = pad.querySelectorAll('button');
+  const fingers = new Map(); // pointer id → button name, or 'steer'
+  const show = () => {
+    touch.clear();
+    for (const name of fingers.values()) if (name) touch.add(name);
+    for (const el of root.querySelectorAll('[data-touch]')) el.classList.toggle('on', touch.has(el.dataset.touch));
+    if (!touch.has('steer')) thumb = 0;
+    arrows[0].classList.toggle('on', thumb < -0.1);
+    arrows[1].classList.toggle('on', thumb > 0.1);
+  };
+  const steerFrom = (e) => {
+    const r = pad.getBoundingClientRect();
+    // the stage is turned a quarter on phones held upright, so its left-to-right runs down the screen
+    const x = r.height > r.width ? (e.clientY - r.top) / r.height : (e.clientX - r.left) / r.width;
+    const v = (x * 2 - 1) / 0.62, size = Math.min(1, Math.max(0, Math.abs(v) - 0.08) / 0.92);
+    thumb = Math.sign(v) * size ** 1.25;
+  };
+  root.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    e.target.releasePointerCapture?.(e.pointerId);
+    const button = e.target.closest('[data-touch]');
+    fingers.set(e.pointerId, button ? button.dataset.touch : e.target.closest('#steer') ? 'steer' : '');
+    if (fingers.get(e.pointerId) === 'steer') steerFrom(e);
+    show();
+  });
+  addEventListener('pointermove', (e) => {
+    const name = fingers.get(e.pointerId);
+    if (name === undefined) return;
+    if (name === 'steer') steerFrom(e);
+    else {
+      const over = document.elementFromPoint(e.clientX, e.clientY)?.closest?.('[data-touch]');
+      if (over) fingers.set(e.pointerId, over.dataset.touch); // sliding off the edge keeps the button held
+    }
+    show();
+  });
+  for (const type of ['pointerup', 'pointercancel']) addEventListener(type, (e) => { if (fingers.delete(e.pointerId)) show(); });
+  root.addEventListener('contextmenu', (e) => e.preventDefault());
 
   let padButtons = [];
   return {
     read() {
       const has = (n) => touch.has(n) || [...held].some((k) => KEYS[k] === n);
       const state = {
-        throttle: has('gas') ? 1 : 0,
+        throttle: has('gas') || has('boost') ? 1 : 0,
         brake: has('brake') ? 1 : 0,
-        steer: (has('right') ? 1 : 0) - (has('left') ? 1 : 0),
+        steer: (has('right') ? 1 : 0) - (has('left') ? 1 : 0) || thumb,
         lean: (has('back') ? 1 : 0) - (has('fwd') ? 1 : 0),
         boost: has('boost'),
       };

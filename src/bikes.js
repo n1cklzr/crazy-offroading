@@ -1,6 +1,7 @@
 // The three Sur-Rons, exported from assets/blender by export_game.py and packed into the page.
 import * as THREE from 'three';
-import { attribute, mix, mx_noise_float, positionLocal, smoothstep, uniform, vec3 } from 'three/tsl';
+import { attribute, dot, float, max, mix, mx_noise_float, normalWorld, positionLocal, positionViewDirection, normalView, pow, smoothstep, uniform, vec3 } from 'three/tsl';
+import { SUN_DIR } from './scenery.js';
 import light from '../assets/bikes/light_bee_x.bin?inline';
 import lightLow from '../assets/bikes/light_bee_x_low.bin?inline';
 import hyper from '../assets/bikes/hyper_bee.bin?inline';
@@ -60,8 +61,12 @@ export function createSkin() {
   const mud = smoothstep(dirt.oneMinus(), dirt.oneMinus().add(0.12), patches).mul(dirt.greaterThan(0.01).select(0.94, 0));
   const color = tint.mul(tint);
   material.colorNode = mix(color, vec3(0.05, 0.027, 0.012), mud);
-  material.roughnessNode = mix(surface.x.max(0.12), 0.9, mud);
+  material.roughnessNode = mix(surface.x.max(0.12), patches.mul(-0.9).add(1.15).clamp(0.38, 0.95), mud); // thick mud is wetter
   material.metalnessNode = surface.y.mul(mud.oneMinus());
-  material.emissiveNode = color.mul(surface.z.mul(10)).mul(mud.oneMinus());
+  // Fresnel rim: warm from the sun's side, cool from the sky, so the bike stands out from the dirt behind it
+  const rim = pow(float(1).sub(max(dot(normalView, positionViewDirection), 0)), 3.2);
+  const sunSide = smoothstep(-0.35, 0.8, dot(normalWorld, vec3(SUN_DIR.x, SUN_DIR.y, SUN_DIR.z)));
+  const edge = mix(vec3(0.1, 0.13, 0.19).mul(normalWorld.y.mul(0.5).add(0.5)), vec3(0.95, 0.55, 0.28), sunSide).mul(rim).mul(0.55);
+  material.emissiveNode = color.mul(surface.z.mul(10)).mul(mud.oneMinus()).add(edge);
   return { material, dirt };
 }

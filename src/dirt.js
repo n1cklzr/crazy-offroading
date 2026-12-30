@@ -1,4 +1,6 @@
-// Buttons made of dirt: each one is a lumpy slab, lit from the top left, with its label pressed into it.
+// Buttons made of dirt: each one is a lumpy slab, lit from the top left, with its label and icon pressed into it.
+import { drawIcon } from './icons.js';
+
 const TILE = 512;
 let ground = null, pebbles = null;
 
@@ -50,6 +52,7 @@ function blur(src, w, h, r) {
 
 const BLEED = 12; // css pixels the slab may spill past its button
 function paint(button, canvas, label, seed) {
+  const icon = button.dataset.icon, round = button.classList.contains('round');
   const cssW = button.offsetWidth, cssH = button.offsetHeight;
   if (!cssW || !cssH) return;
   const k = Math.min(2, Math.max(1, devicePixelRatio)), w = Math.round((cssW + BLEED * 2) * k), h = Math.round((cssH + BLEED * 2) * k);
@@ -63,8 +66,16 @@ function paint(button, canvas, label, seed) {
   ctx.textBaseline = 'alphabetic';
   if ('letterSpacing' in ctx) ctx.letterSpacing = `${size * 0.045}px`;
   const box = ctx.measureText(label), left = getComputedStyle(button).textAlign === 'left';
-  const tx = left ? (BLEED + cssH * 0.42) * k : (w - box.width) / 2 + size * 0.02;
-  ctx.fillText(label, tx, h / 2 + (box.actualBoundingBoxAscent - box.actualBoundingBoxDescent) / 2);
+  if (round) { // icon with a small label under it, or alone when there is no room
+    const named = cssH > 60 && !button.dataset.bare, across = cssH * k * (named ? 0.47 : 0.54);
+    drawIcon(ctx, icon, w / 2, h / 2 - (named ? cssH * k * 0.1 : 0), across);
+    if (named) ctx.fillText(label, (w - box.width) / 2, h / 2 + cssH * k * 0.33);
+  } else {
+    const glyph = icon ? size * 0.98 : 0, gap = icon ? size * 0.42 : 0;
+    const from = left ? (BLEED + cssH * 0.36) * k : (w - box.width - glyph - gap) / 2 + size * 0.02;
+    if (icon) drawIcon(ctx, icon, from + glyph / 2, h / 2, glyph);
+    ctx.fillText(label, from + glyph + gap, h / 2 + (box.actualBoundingBoxAscent - box.actualBoundingBoxDescent) / 2);
+  }
   const image = ctx.getImageData(0, 0, w, h), px = image.data;
   const ink = new Float32Array(w * h);
   for (let i = 0; i < ink.length; i++) ink[i] = px[i * 4 + 3] / 255;
@@ -73,18 +84,19 @@ function paint(button, canvas, label, seed) {
 
   // heights in css pixels
   const high = new Float32Array(w * h), cover = new Float32Array(w * h), stones = new Float32Array(w * h);
-  const ox = seed * 97, oy = seed * 53, half = [cssW / 2, cssH / 2], corner = Math.min(16, cssH * 0.3);
+  const ox = seed * 97, oy = seed * 53, half = [cssW / 2, cssH / 2], corner = round ? cssH / 2 : Math.min(16, cssH * 0.3);
   const tile = (t, x, y) => t[((y | 0) % TILE + TILE) % TILE * TILE + ((x | 0) % TILE + TILE) % TILE];
   const soft = Math.min(1, 0.45 + cssH / 170); // small slabs get gentler lumps
+  const ragged = round ? Math.min(0.62, cssH / 190) : 1; // small round ones keep their shape
   const treadEnd = left ? cssW - 14 : -1, treadWide = Math.min(cssH * 0.72, 46);
   for (let y = 0; y < h; y++) {
     for (let x = 0; x < w; x++) {
       const i = y * w + x, u = x / k - BLEED, v = y / k - BLEED;
       const grit = tile(ground, u * 11 + ox, v * 11 + oy), rough = tile(ground, u * 2.1 + ox, v * 2.1 + oy), fine = tile(ground, u * 5.3 + oy, v * 5.3 + ox);
       const qx = Math.abs(u - half[0]) - half[0] + corner + 3, qy = Math.abs(v - half[1]) - half[1] + corner + 3;
-      const inside = corner - Math.hypot(Math.max(qx, 0), Math.max(qy, 0)) - Math.min(Math.max(qx, qy), 0) + rough * 13 + fine * 5;
+      const inside = corner - Math.hypot(Math.max(qx, 0), Math.max(qy, 0)) - Math.min(Math.max(qx, qy), 0) + (rough * 13 + fine * 5) * ragged;
       const stone = tile(pebbles, u * 1.5 + oy, v * 1.5 + ox);
-      const crumb = stone > 2.6 && inside > -9 && fine > -0.05 ? 1 : 0; // loose bits round the edge
+      const crumb = stone > (round ? 3.6 : 2.6) && inside > (round ? -5 : -9) && fine > -0.05 ? 1 : 0; // loose bits round the edge
       cover[i] = Math.max(smooth(0, 1.1, inside), crumb * smooth(2.6, 3.4, stone));
       let z = (Math.sqrt(Math.min(1, Math.max(0, inside) / 13)) * 6 + rough * 6 + fine * 2.1 + grit * 1.1) * soft;
       const calm = 1 - Math.min(1, halo[i] * 3.2);
@@ -146,11 +158,14 @@ export function layDirt() {
     canvas.setAttribute('aria-hidden', 'true');
     button.addEventListener('pointerdown', () => crumble(button));
     let drawn = '';
+    const redraw = () => paint(button, canvas, button.dataset.mark || label.toUpperCase(), i + 1);
     new ResizeObserver(() => {
       const size = `${button.offsetWidth}x${button.offsetHeight}`;
       if (size === drawn || !button.offsetWidth) return;
       drawn = size;
-      paint(button, canvas, button.dataset.mark || label.toUpperCase(), i + 1);
+      redraw();
     }).observe(button);
+    // the sound button swaps its icon
+    new MutationObserver(redraw).observe(button, { attributeFilter: ['data-icon'] });
   });
 }
